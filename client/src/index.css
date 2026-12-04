@@ -2179,11 +2179,31 @@ body {
   align-items: stretch;
 }
 
-/* ── Name song input ── */
+/* ── Name song input (above the timeline, sent with the placement) ── */
+.name-song-panel {
+  margin: 12px 0 0;
+  padding: 0 32px;
+}
+@media (max-width: 900px) {
+  .name-song-panel { padding: 0 12px; }
+}
+.name-song-panel__title {
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fbbf24;
+  margin-bottom: 6px;
+}
+.name-song-panel__hint {
+  font-size: 11px;
+  color: #6b7280;
+  margin-top: 4px;
+}
 .name-song-form {
   display: flex;
   gap: 8px;
-  margin-top: 8px;
 }
 .name-song-input {
   flex: 1;
@@ -2197,17 +2217,8 @@ body {
   outline: none;
 }
 .name-song-input:focus { border-color: #7c3aed; }
-.name-song-submit {
-  padding: 8px 14px;
-  background: #fbbf24;
-  border: 2px solid #d97706;
-  color: #0a0a0f;
-  font-family: 'Rajdhani', sans-serif;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  text-transform: uppercase;
-}
+.name-song-input { min-width: 0; }
+.name-song-input--year { flex: 0 0 76px; }
 
 /* ══════════════════════════════════════════════════════════════════════════
    New UI bits: tap-to-play, hot-seat, name entry

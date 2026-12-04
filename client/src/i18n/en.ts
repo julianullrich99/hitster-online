@@ -226,7 +226,7 @@ export const en: Messages = {
   'name.title': 'Title',
   'name.artist': 'Artist',
   'name.year': 'Year',
-  'name.submit': 'Submit',
+  'name.hint': 'Sent along when you confirm your placement',
 
   // ── Observer screen (TV) ──
   'tv.joinOn': 'Join on {host} with code {code}',

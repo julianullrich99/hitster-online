@@ -395,7 +395,7 @@ test('mid-round joiner sees active timeline and now playing', async ({ browser }
 });
 
 // ---------------------------------------------------------------------------
-// 10. Name song panel visible and submittable during active turn (item 3)
+// 10. Name song inputs visible during active turn (sent with the placement)
 // ---------------------------------------------------------------------------
 
 test('name song panel is visible and inputs work during active turn', async ({ page }) => {
@@ -409,13 +409,11 @@ test('name song panel is visible and inputs work during active turn', async ({ p
   await expect(page.locator('[data-testid="name-song-title"]')).toBeVisible({ timeout: 8_000 });
   await expect(page.locator('[data-testid="name-song-artist"]')).toBeVisible({ timeout: 8_000 });
 
-  // Submit button is disabled when inputs are empty
-  await expect(page.locator('[data-testid="name-song-submit"]')).toBeDisabled();
-
-  // Filling both inputs enables the submit button
+  // No separate submit: the guess is sent with the placement
+  await expect(page.locator('[data-testid="name-song-submit"]')).toHaveCount(0);
   await page.fill('[data-testid="name-song-title"]', 'Some Title');
   await page.fill('[data-testid="name-song-artist"]', 'Some Artist');
-  await expect(page.locator('[data-testid="name-song-submit"]')).toBeEnabled();
+  await expect(page.locator('[data-testid="name-song-title"]')).toHaveValue('Some Title');
 });
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import { useRef, useEffect, useState, useMemo } from 'react';
+import type { KeyboardEvent } from 'react';
 import {
   CARDS_TO_WIN_DEFAULT,
   CARDS_TO_WIN_MIN,
@@ -1360,9 +1361,17 @@ export default function GameRoom({
   const [nameSongTitle, setNameSongTitle] = useState('');
   const [nameSongArtist, setNameSongArtist] = useState('');
   const [nameSongYear, setNameSongYear] = useState('');
+  // A new card (next turn, skip, hot-seat hand-over) starts with an empty guess
+  const currentTrackId = currentCard?.trackId;
+  useEffect(() => {
+    setNameSongTitle('');
+    setNameSongArtist('');
+    setNameSongYear('');
+  }, [currentTrackId]);
 
   const round = room.activeRound;
   const isCooperative = round?.config.mode === 'cooperative';
+  const isNamingRequired = round?.config.mode === 'pro' || round?.config.mode === 'expert';
   const resolvedActivePlayerId =
     activePlayerId ?? round?.currentTurn?.activeId ?? null;
 
@@ -1518,8 +1527,29 @@ export default function GameRoom({
 
   function handleConfirmPlace() {
     if (selectedPosition === null) return;
+    // The guess rides along with the placement — no separate submit
+    const title = nameSongTitle.trim();
+    const artist = nameSongArtist.trim();
+    const isExpert = round?.config.mode === 'expert';
+    if (title && artist && (!isExpert || nameSongYear)) {
+      onNameSong(sessionId, title, artist, isExpert ? Number(nameSongYear) : undefined);
+    }
     onPlaceCard(sessionId, selectedPosition);
     setSelectedPosition(null);
+    resetNameSong();
+  }
+
+  function resetNameSong() {
+    setNameSongTitle('');
+    setNameSongArtist('');
+    setNameSongYear('');
+  }
+
+  function handleNameKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if (selectedPosition !== null) handleConfirmPlace();
+    else e.currentTarget.blur(); // close the phone keyboard so the timeline is reachable
   }
 
   function handleChallenge(challengerId: string) {
@@ -1672,6 +1702,50 @@ export default function GameRoom({
             </div>
           )}
 
+          {/* Name song — sent together with the placement, no separate submit */}
+          {isActivePlayer && currentCard && currentTurn?.phase === 'place' && placedPosition === null && (
+            <div className="name-song-panel" data-testid="name-song-panel">
+              <div className="name-song-panel__title">
+                {isNamingRequired ? t('name.titleRequired') : t('name.titleBonus')}
+              </div>
+              <div className="name-song-form">
+                <input
+                  className="name-song-input"
+                  data-testid="name-song-title"
+                  placeholder={t('name.title')}
+                  autoComplete="off"
+                  enterKeyHint="next"
+                  value={nameSongTitle}
+                  onChange={e => setNameSongTitle(e.target.value)}
+                  onKeyDown={handleNameKeyDown}
+                />
+                <input
+                  className="name-song-input"
+                  data-testid="name-song-artist"
+                  placeholder={t('name.artist')}
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  value={nameSongArtist}
+                  onChange={e => setNameSongArtist(e.target.value)}
+                  onKeyDown={handleNameKeyDown}
+                />
+                {round?.config.mode === 'expert' && (
+                  <input
+                    className="name-song-input name-song-input--year"
+                    data-testid="name-song-year"
+                    type="number"
+                    inputMode="numeric"
+                    placeholder={t('name.year')}
+                    value={nameSongYear}
+                    onChange={e => setNameSongYear(e.target.value)}
+                    onKeyDown={handleNameKeyDown}
+                  />
+                )}
+              </div>
+              <div className="name-song-panel__hint">{t('name.hint')}</div>
+            </div>
+          )}
+
           <div className={watchingOther ? 'center-timeline-stack' : undefined}>
             <TimelineView
               cards={mainCards}
@@ -1768,66 +1842,6 @@ export default function GameRoom({
             )}
           </div>
 
-          {/* Name song panel */}
-          {isActivePlayer && currentCard && !isInChallengePhase && (
-            <div style={{ marginTop: 24 }}>
-              <div className="panel-title">
-                {round?.config.mode === 'pro' || round?.config.mode === 'expert'
-                  ? t('name.titleRequired')
-                  : t('name.titleBonus')}
-              </div>
-              <div className="name-song-form">
-                <input
-                  className="name-song-input"
-                  data-testid="name-song-title"
-                  placeholder={t('name.title')}
-                  value={nameSongTitle}
-                  onChange={e => setNameSongTitle(e.target.value)}
-                />
-              </div>
-              <div className="name-song-form" style={{ marginTop: 6 }}>
-                <input
-                  className="name-song-input"
-                  data-testid="name-song-artist"
-                  placeholder={t('name.artist')}
-                  value={nameSongArtist}
-                  onChange={e => setNameSongArtist(e.target.value)}
-                />
-              </div>
-              {round?.config.mode === 'expert' && (
-                <div className="name-song-form" style={{ marginTop: 6 }}>
-                  <input
-                    className="name-song-input"
-                    data-testid="name-song-year"
-                    type="number"
-                    placeholder={t('name.year')}
-                    value={nameSongYear}
-                    onChange={e => setNameSongYear(e.target.value)}
-                  />
-                </div>
-              )}
-              <div className="name-song-form" style={{ marginTop: 6 }}>
-                <button
-                  className="name-song-submit"
-                  data-testid="name-song-submit"
-                  disabled={
-                    !nameSongTitle.trim() ||
-                    !nameSongArtist.trim() ||
-                    (round?.config.mode === 'expert' && !nameSongYear)
-                  }
-                  onClick={() => {
-                    const year = round?.config.mode === 'expert' ? Number(nameSongYear) : undefined;
-                    onNameSong(sessionId, nameSongTitle.trim(), nameSongArtist.trim(), year);
-                    setNameSongTitle('');
-                    setNameSongArtist('');
-                    setNameSongYear('');
-                  }}
-                >
-                  {t('name.submit')}
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       </div>
 

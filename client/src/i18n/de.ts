@@ -238,7 +238,7 @@ export const de = {
   'name.title': 'Titel',
   'name.artist': 'Interpret',
   'name.year': 'Jahr',
-  'name.submit': 'Abschicken',
+  'name.hint': 'Wird beim Bestätigen der Platzierung mitgeschickt',
 
   // ── Observer screen (TV) ──
   'tv.joinOn': 'Mitspielen auf {host} mit dem Code {code}',

@@ -114,14 +114,14 @@ Each turn has three phases:
 | **Skip card** (your turn) | Spend 1 token to discard the current card and draw a new one. |
 | **Challenge** | During the challenge window, any non-placing **participant** (not a spectator) can challenge via the **Challenge** button under the placed card. If the opponent placed incorrectly, challenger steals the card. If the opponent was correct, the challenger loses a token. |
 | **Buy a card** | Spend 3 tokens during your turn: the current card goes straight into the correct spot of your timeline (no challenge window; counts in Pro/Expert without naming) and is revealed. Your next turn is auto-skipped. |
-| **Earn a token** | Name the song title AND artist correctly during your turn = +1 token (max 5). Original/Cooperative only. |
+| **Earn a token** | Name the song title AND artist correctly during your turn = +1 token (max 5). Original/Cooperative only. The title/artist fields sit above the timeline; the guess is sent together with the placement (no separate submit). |
 
 #### Game Modes
 
 | Mode | Rule | Starting Tokens |
 |---|---|---|
 | **Original** | Standard rules. Naming song earns +1 token. | 2 |
-| **Pro** | Placing player must correctly name title + artist during the challenge window for the card to count. No naming token bonus. | 5 |
+| **Pro** | Placing player must correctly name title + artist (sent with the placement) for the card to count. No naming token bonus. | 5 |
 | **Expert** | Placing player must correctly name title, artist, and exact release year for the card to count. No naming token bonus. | 3 |
 | **Cooperative** | All players share one timeline and one token pool. Incorrect placement costs 1 shared token. Win by reaching the card target; lose if tokens hit 0. No challenges. | 5 (shared) |
 
