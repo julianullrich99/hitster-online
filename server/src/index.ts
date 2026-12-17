@@ -41,6 +41,7 @@ import type {
 } from '../../shared/types';
 import { createSpotifyClient } from './spotify/client';
 import { OriginalYears, createOriginalYears } from './spotify/originalYears';
+import { songKey } from './spotify/labels';
 import {
   fetchEmbedPreviewUrl,
   isSpotifyTrackPageUrl,
@@ -464,6 +465,12 @@ function pauseSpeaker(room: Room): void {
   if (deviceId) void spotifyConnect.pause(room.code, deviceId);
 }
 
+/** Same song as the card: title (without version suffixes) and one of the artists match. */
+function isSameSong(title: string, artists: string[], card: Card): boolean {
+  const cardArtists = card.artist.split(',').map(a => a.trim());
+  return artists.some(a => cardArtists.some(c => songKey(title, a) === songKey(card.title, c)));
+}
+
 function logSpotifyFallback(roomCode: string, deviceName: string): void {
   const latest = store.get(roomCode);
   if (!latest) return;
@@ -526,7 +533,12 @@ async function verifySpeaker(roomCode: string, card: Card, deviceName: string, s
       return;
     }
     if (superseded()) return;
-    const isTurnSong = now.trackId === card.trackId || now.linkedFromId === card.trackId;
+    // The same song often has several ids (single, album, re-release) and Spotify may report
+    // another one than we asked for — compare by title and artist too
+    const isTurnSong =
+      now.trackId === card.trackId ||
+      now.linkedFromId === card.trackId ||
+      (now.title !== null && isSameSong(now.title, now.artists, card));
     if (isTurnSong && now.isPlaying) return;
     songLoaded = isTurnSong;
     seen = `${now.trackId ?? 'no track'}${now.isPlaying ? ' playing' : ' paused'}`;

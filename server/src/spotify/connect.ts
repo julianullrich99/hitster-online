@@ -86,6 +86,9 @@ export interface NowPlaying {
   trackId: string | null;
   /** Id the track was relinked from (another market's copy of the same song), if any */
   linkedFromId: string | null;
+  /** Title and artists — the same song often has several ids (single, album, re-release) */
+  title: string | null;
+  artists: string[];
   deviceId: string | null;
   isPlaying: boolean;
 }
@@ -93,7 +96,12 @@ export interface NowPlaying {
 interface PlayerResponse {
   is_playing: boolean;
   device?: { id: string | null } | null;
-  item?: { id: string | null; linked_from?: { id: string | null } | null } | null;
+  item?: {
+    id: string | null;
+    name?: string;
+    artists?: Array<{ name?: string }>;
+    linked_from?: { id: string | null } | null;
+  } | null;
 }
 
 interface DevicesResponse {
@@ -288,12 +296,16 @@ export class SpotifyConnect {
   async nowPlaying(roomCode: string): Promise<NowPlaying> {
     // market=from_token: a relinked track reports the id we asked for in linked_from
     const res = await this.api(roomCode, 'GET', '/me/player?market=from_token');
-    if (res.status === 204) return { trackId: null, linkedFromId: null, deviceId: null, isPlaying: false };
+    if (res.status === 204) {
+      return { trackId: null, linkedFromId: null, title: null, artists: [], deviceId: null, isPlaying: false };
+    }
     if (!res.ok) throw new SpotifyConnectError(`Could not read Spotify playback (${res.status})`);
     const body = (await res.json()) as PlayerResponse;
     return {
       trackId: body.item?.id ?? null,
       linkedFromId: body.item?.linked_from?.id ?? null,
+      title: body.item?.name ?? null,
+      artists: (body.item?.artists ?? []).map(a => a.name ?? '').filter(Boolean),
       deviceId: body.device?.id ?? null,
       isPlaying: body.is_playing,
     };

@@ -127,13 +127,17 @@ describe('SpotifyConnect', () => {
   it('reports what the account is playing, including relinked tracks', async () => {
     const { connect, calls } = await linked({
       'GET /me/player?': [
-        { status: 200, body: { is_playing: true, device: { id: 'dev1' }, item: { id: 'xyz', linked_from: { id: 'abc' } } } },
+        { status: 200, body: { is_playing: true, device: { id: 'dev1' }, item: { id: 'xyz', name: 'Song', artists: [{ name: 'A' }], linked_from: { id: 'abc' } } } },
         { status: 204 },
       ],
     });
-    expect(await connect.nowPlaying('ROOM')).toEqual({ trackId: 'xyz', linkedFromId: 'abc', deviceId: 'dev1', isPlaying: true });
+    expect(await connect.nowPlaying('ROOM')).toEqual({
+      trackId: 'xyz', linkedFromId: 'abc', title: 'Song', artists: ['A'], deviceId: 'dev1', isPlaying: true,
+    });
     expect(calls.find(c => c.url.includes('/me/player?'))!.url).toContain('market=from_token');
-    expect(await connect.nowPlaying('ROOM')).toEqual({ trackId: null, linkedFromId: null, deviceId: null, isPlaying: false });
+    expect(await connect.nowPlaying('ROOM')).toEqual({
+      trackId: null, linkedFromId: null, title: null, artists: [], deviceId: null, isPlaying: false,
+    });
   });
 
   it('pauses whatever device is playing when no device is given', async () => {
