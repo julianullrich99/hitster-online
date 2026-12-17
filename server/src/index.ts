@@ -50,6 +50,7 @@ import {
 import { SpotifyConnect, SpotifyConnectError, type SavedLogin } from './spotify/connect';
 import { connectResultHtml, parseLang, type ConnectPageMessage } from './spotify/connectPage';
 import { RoomStore } from './rooms/store';
+import { HANDOFF_VERSION, takeHandoff, writeHandoff, type Handoff, type RoomRuntime } from './rooms/handoff';
 import * as engine from './game/engine';
 import * as gameLog from './game/gameLog';
 import * as naming from './game/naming';
@@ -452,14 +453,14 @@ function schedulePlaceTurnTimeout(roomCode: string, playerId: string, timeoutMs:
   placeTurnTimers.set(roomCode, timer);
 }
 
-function scheduleDisconnectSkip(roomCode: string, playerId: string): void {
+function scheduleDisconnectSkip(roomCode: string, playerId: string, delayMs = TURN_TIMEOUT_MS): void {
   const existing = disconnectTimers.get(playerId);
   if (existing) clearTimeout(existing);
 
   const timer = setTimeout(() => {
     disconnectTimers.delete(playerId);
     autoSkipActiveTurn(roomCode, playerId, 'disconnect');
-  }, TURN_TIMEOUT_MS);
+  }, delayMs);
 
   disconnectTimers.set(playerId, timer);
 }
@@ -994,6 +995,11 @@ function resolveAndAdvance(roomCode: string): void {
 
   // Store the flip now so joins and kicks during the reveal build on it
   store.set(flippedWithLog);
+  scheduleAdvanceAfterReveal(roomCode, FLIP_REVEAL_DISPLAY_MS);
+}
+
+/** After the reveal: next player/team, next turn. */
+function scheduleAdvanceAfterReveal(roomCode: string, delayMs: number): void {
   clearFlipAdvanceTimer(roomCode);
   const timer = setTimeout(() => {
     flipAdvanceTimers.delete(roomCode);
@@ -1004,7 +1010,7 @@ function resolveAndAdvance(roomCode: string): void {
     store.set(advancedRoom);
     io.to(roomCode).emit('room:updated', advancedRoom);
     void startTurn(roomCode);
-  }, FLIP_REVEAL_DISPLAY_MS);
+  }, delayMs);
   flipAdvanceTimers.set(roomCode, timer);
 }
 
@@ -1725,6 +1731,138 @@ io.on('connection', (socket) => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Restart handoff — running games survive a server update (see rooms/handoff.ts)
+// ---------------------------------------------------------------------------
+
+/** Where the old server leaves the rooms for the new one; unset = no handoff (dev) */
+const HANDOFF_FILE = process.env.HANDOFF_FILE ?? '';
+/** After a restart players get this long to reconnect before their turn is skipped */
+const RESTORE_GRACE_MS = 45_000;
+
+function captureHandoff(): Handoff {
+  const runtime: Record<string, RoomRuntime> = {};
+  for (const room of store.getAll()) {
+    const code = room.code;
+    runtime[code] = {
+      deck: liveDecks.get(code) ?? [],
+      pendingCard: pendingCards.get(code) ?? null,
+      challenges: pendingChallenges.get(code) ?? [],
+      turnDeadline: turnDeadlines.get(code) ?? null,
+      speaker: turnSpeakers.get(code) ?? null,
+      waitingFor: waitingTurns.get(code) ?? null,
+      songReplacements: songReplacements.get(code) ?? 0,
+      tvDevice: tvDevices.get(code) ?? null,
+      spotifyLink: spotifyConnect.exportLink(code),
+    };
+  }
+  return {
+    version: HANDOFF_VERSION,
+    savedAt: Date.now(),
+    rooms: store.getAll(),
+    runtime,
+    years: originalYears.exportCache(),
+  };
+}
+
+/** Pick a restored round up where it stopped: timers, waiting turns, deck years. */
+function resumeRound(room: Room, rt: RoomRuntime | undefined, pausedMs: number): string {
+  const code = room.code;
+  const ar = room.activeRound;
+  if (room.status !== 'round_active' || !ar) return room.status;
+  const activeId = ar.turnOrder[ar.turnIndex];
+  const turn = ar.currentTurn;
+  const card = pendingCards.get(code);
+  void correctDeckYears(code);
+
+  if (rt?.waitingFor) {
+    waitingTurns.set(code, rt.waitingFor);
+    scheduleDisconnectSkip(code, rt.waitingFor, RESTORE_GRACE_MS);
+    return `waiting for ${nameOf(code, rt.waitingFor)}`;
+  }
+  if (!card || !turn) {
+    // Between turns: the reveal was showing (or the next turn was being started)
+    if (turn?.phase === 'flip') {
+      scheduleAdvanceAfterReveal(code, 1500);
+      return 'reveal → next turn';
+    }
+    setTimeout(() => void startTurn(code), 1500);
+    return 'starting a turn';
+  }
+  if (turn.phase === 'place') {
+    // The pause doesn't count against the player
+    const deadline = rt?.turnDeadline != null ? rt.turnDeadline + pausedMs : null;
+    turnDeadlines.set(code, deadline);
+    schedulePlaceTurnTimeout(code, activeId, deadline === null ? null : Math.max(deadline - Date.now(), 5000));
+    // Everyone is offline until their browser reconnects — skip only if they don't come back
+    if (room.players[activeId]) scheduleDisconnectSkip(code, activeId, RESTORE_GRACE_MS);
+    return `${nameOf(code, activeId)} placing${deadline ? `, ${Math.round((deadline - Date.now()) / 1000)}s left` : ''}`;
+  }
+  if (turn.phase === 'challenge') {
+    const remaining = Math.max((turn.challengeDeadline ?? 0) - Date.now(), 1500);
+    clearChallengeTimer(code);
+    challengeTimers.set(code, setTimeout(() => resolveAndAdvance(code), remaining));
+    return 'challenge window';
+  }
+  scheduleAdvanceAfterReveal(code, 1500);
+  return 'reveal → next turn';
+}
+
+function restoreHandoff(handoff: Handoff): void {
+  const pausedMs = Date.now() - handoff.savedAt;
+  originalYears.importCache(handoff.years);
+  for (const saved of handoff.rooms) {
+    const code = saved.code;
+    const rt = handoff.runtime[code];
+    // Nobody is connected to this new process yet — browsers reconnect and rejoin by themselves
+    let room: Room = { ...saved, observers: 0 };
+    for (const id of Object.keys(room.players)) room = engine.markDisconnected(room, id);
+    store.set(room);
+    if (rt) {
+      liveDecks.set(code, rt.deck);
+      if (rt.pendingCard) pendingCards.set(code, rt.pendingCard);
+      pendingChallenges.set(code, rt.challenges);
+      if (rt.speaker) turnSpeakers.set(code, rt.speaker);
+      songReplacements.set(code, rt.songReplacements);
+      if (rt.tvDevice) tvDevices.set(code, rt.tvDevice);
+      if (rt.spotifyLink && !spotifyConnect.importLink(code, rt.spotifyLink)) {
+        rwarn(code, 'handoff', 'Spotify login could not be restored — connect Spotify again');
+      }
+    }
+    const state = resumeRound(room, rt, pausedMs);
+    // Deleted as usual if nobody comes back
+    scheduleEmptyRoomDeletion(code);
+    rlog(code, 'handoff', `restored (${state}; ${Object.keys(room.players).length} players, deck ${rt?.deck.length ?? 0})`);
+  }
+  console.log(`[handoff] restored ${handoff.rooms.length} room(s), server was away ${Math.round(pausedMs / 1000)}s`);
+}
+
+let shuttingDown = false;
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const rooms = store.getAll().length;
+  if (HANDOFF_FILE && rooms > 0) {
+    try {
+      writeHandoff(HANDOFF_FILE, captureHandoff());
+      console.log(`[handoff] ${signal}: saved ${rooms} room(s) for the next server`);
+    } catch (err) {
+      console.warn(`[handoff] ${signal}: could not save the rooms: ${errText(err)}`);
+    }
+  } else {
+    console.log(`[handoff] ${signal}: ${rooms} room(s), ${HANDOFF_FILE ? 'nothing to save' : 'HANDOFF_FILE not set'}`);
+  }
+  // No io.close(): its disconnect events would change the rooms after they were saved
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+if (HANDOFF_FILE) {
+  const handoff = takeHandoff(HANDOFF_FILE);
+  if (handoff) restoreHandoff(handoff);
+}
 
 // ---------------------------------------------------------------------------
 // Start server

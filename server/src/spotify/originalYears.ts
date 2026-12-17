@@ -131,6 +131,17 @@ export class OriginalYears {
     return promise;
   }
 
+  /** Cached years, for a restart handoff */
+  exportCache(): Array<[string, number | null]> {
+    return [...this.cache.entries()];
+  }
+
+  importCache(entries: Array<[string, number | null]>): void {
+    for (const [key, year] of entries.slice(-CACHE_LIMIT)) {
+      if (typeof key === 'string' && (year === null || typeof year === 'number')) this.cache.set(key, year);
+    }
+  }
+
   /** Queue songs in the background so a later deck finds them cached (lobby preview). */
   warm(cards: Array<Pick<Card, 'title' | 'artist'>>): void {
     for (const card of cards) void this.lookup(card);

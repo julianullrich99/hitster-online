@@ -187,7 +187,7 @@ Hot-seat: the client opens one socket per local player. `useGame` listens for ro
 2. **`shared/types.ts` is the schema.** Never use `any`. Define the type first, then write the code.
 3. **State is immutable at the function level.** Engine functions return new objects; they do not mutate arguments.
 4. **Timers live only in `index.ts`.** Engine functions are synchronous and timer-free.
-5. **No database.** `RoomStore` is an in-memory Map. Server restart clears all state. This is intentional.
+5. **No database.** `RoomStore` is an in-memory Map. The only exception is the restart handoff (`rooms/handoff.ts`): on SIGTERM the rooms and their runtime go to `HANDOFF_FILE`, the next server resumes them and deletes the file. A crash (no SIGTERM) still clears all state.
 6. **No Spotify secrets or tokens on the client.** The client never calls Spotify directly; the Spotify Connect user token stays in `spotify/connect.ts`.
 
 ---

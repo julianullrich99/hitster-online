@@ -32,4 +32,5 @@ COPY shared ./shared
 ENV PORT=8080
 EXPOSE 8080
 
-CMD ["npm", "run", "start", "-w", "server"]
+# node directly (not npm): SIGTERM must reach the server so it can hand the rooms over
+CMD ["node", "server/dist/server/src/index.js"]

@@ -273,6 +273,20 @@ export class SpotifyConnect {
     return { accessToken, expiresAt: link.expiresAt };
   }
 
+  /** The room's login, sealed, for a restart handoff (null when none is linked). */
+  exportLink(roomCode: string): string | null {
+    const link = this.links.get(roomCode);
+    return link ? this.seal({ v: 1, refreshToken: link.refreshToken, accountName: '' }) : null;
+  }
+
+  /** Link a sealed login from a restart handoff; the access token is fetched on first use. */
+  importLink(roomCode: string, sealed: string): boolean {
+    const payload = this.unseal(sealed);
+    if (!payload) return false;
+    this.links.set(roomCode, { accessToken: '', refreshToken: payload.refreshToken, expiresAt: 0, scopes: null });
+    return true;
+  }
+
   isLinked(roomCode: string): boolean {
     return this.links.has(roomCode);
   }

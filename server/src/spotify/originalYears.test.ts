@@ -95,6 +95,15 @@ describe('OriginalYears', () => {
     expect(mb.asked.slice(0, 2)).toEqual(['Bg1', 'Now']);
   });
 
+  it('hands its cache over to a new server', async () => {
+    const mb = fakeMusicBrainz({ Africa: [{ status: 200, body: { recordings: [recording('Africa', 'Toto', '1982')] } }] });
+    const years = new OriginalYears('test', mb.fn, noSleep);
+    await years.lookup(card('Africa', 'Toto', 2015));
+    const next = new OriginalYears('test', fakeMusicBrainz({}).fn, noSleep);
+    next.importCache(years.exportCache());
+    expect(next.known(card('Africa', 'Toto', 2015))).toBe(1982);
+  });
+
   it('does nothing when disabled (test mode)', async () => {
     const mb = fakeMusicBrainz({});
     const years = new OriginalYears('test', mb.fn, noSleep, false);

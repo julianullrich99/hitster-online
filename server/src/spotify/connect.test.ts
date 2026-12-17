@@ -152,6 +152,23 @@ describe('SpotifyConnect', () => {
     expect(calls.find(c => c.url.includes('/pause'))!.url).toMatch(/\/me\/player\/pause$/);
   });
 
+  it('hands a linked login over to a new server (sealed) and refreshes it there', async () => {
+    const { connect } = await linked({});
+    const sealed = connect.exportLink('ROOM')!;
+    expect(sealed).not.toContain('rt');
+    expect(connect.exportLink('OTHER')).toBeNull();
+
+    const f = fakeFetch({
+      'POST accounts.spotify.com/api/token': [{ status: 200, body: { access_token: 'new', expires_in: 3600 } }],
+      'PUT /me/player/play': [{ status: 204 }],
+    });
+    const next = new SpotifyConnect('id', 'secret', f.fn);
+    expect(next.importLink('ROOM', sealed)).toBe(true);
+    expect(next.importLink('X', 'garbage')).toBe(false);
+    await next.play('ROOM', 'dev1', 'abc');
+    expect(f.calls[0].body).toContain('refresh_token=rt');
+  });
+
   it('lists usable devices only', async () => {
     const { connect } = await linked({
       'GET /me/player/devices': [{
