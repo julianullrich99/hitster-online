@@ -134,6 +134,16 @@ const placeTurnTimers = new Map<string, ReturnType<typeof setTimeout>>();
 // roomCode → Spotify device playing the current turn's full song (absent = previews this turn)
 const turnSpeakers = new Map<string, { deviceName: string }>();
 
+// roomCode → bumped whenever the room's Spotify playback is started or stopped, so a slow
+// play request or playback check can tell that something newer superseded it
+const speakerSeq = new Map<string, number>();
+
+// roomCode → when the current turn's placing time runs out (null = no limit)
+const turnDeadlines = new Map<string, number | null>();
+
+/** Check this long after play that the song really plays, and once more before giving up */
+const SPEAKER_CHECK_DELAYS_MS = [1500, 1500];
+
 // playerId → pending disconnect-skip timer (so it can be cancelled on reconnect)
 const disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -281,6 +291,8 @@ function purgeRoomRuntime(roomCode: string): void {
   if (room) pauseSpeaker(room);
   spotifyConnect.unlink(roomCode);
   turnSpeakers.delete(roomCode);
+  speakerSeq.delete(roomCode);
+  turnDeadlines.delete(roomCode);
   tvDevices.delete(roomCode);
   clearPlaceTurnTimer(roomCode);
   clearChallengeTimer(roomCode);
@@ -421,37 +433,93 @@ async function resolveTurnStreamUrl(card: {
   }
 }
 
+function bumpSpeakerSeq(roomCode: string): number {
+  const seq = (speakerSeq.get(roomCode) ?? 0) + 1;
+  speakerSeq.set(roomCode, seq);
+  return seq;
+}
+
 /** Stop the full song on the room's Spotify device, if one is playing. */
 function pauseSpeaker(room: Room): void {
+  bumpSpeakerSeq(room.code);
   turnSpeakers.delete(room.code);
   const deviceId = room.audio.spotify?.deviceId;
   if (deviceId) void spotifyConnect.pause(room.code, deviceId);
 }
 
+function logSpotifyFallback(roomCode: string, deviceName: string): void {
+  const latest = store.get(roomCode);
+  if (!latest) return;
+  const withLog = gameLog.logSpotifyFallback(latest, deviceName);
+  store.set(withLog);
+  io.to(roomCode).emit('room:updated', withLog);
+}
+
 /**
  * Start the turn's full song on the room's Spotify device. Returns the device for the
- * turn:started payload, or null when the turn should use previews (mode off, or Spotify failed).
+ * turn:started payload, or null when the turn should use previews (mode off, Spotify failed,
+ * or a newer start/stop superseded this one while it waited for Spotify).
  */
 async function playOnSpeaker(roomCode: string, card: Card): Promise<{ deviceName: string } | null> {
+  const seq = bumpSpeakerSeq(roomCode);
   turnSpeakers.delete(roomCode);
   const room = store.get(roomCode);
   const speaker = room ? engine.spotifySpeaker(room) : null;
   if (!room || !speaker) return null;
   try {
     await spotifyConnect.play(roomCode, speaker.deviceId, card.trackId);
-    const result = { deviceName: speaker.deviceName };
-    turnSpeakers.set(roomCode, result);
-    return result;
   } catch (err) {
-    console.warn(`[Spotify Connect] play failed in ${roomCode}:`, err);
-    const latest = store.get(roomCode);
-    if (latest) {
-      const withLog = gameLog.logSpotifyFallback(latest, speaker.deviceName);
-      store.set(withLog);
-      io.to(roomCode).emit('room:updated', withLog);
+    console.warn(
+      `[Spotify Connect] play failed in ${roomCode} (track ${card.trackId} on ${speaker.deviceName}):`,
+      err instanceof Error ? err.message : err,
+    );
+    if (speakerSeq.get(roomCode) === seq) {
+      logSpotifyFallback(roomCode, speaker.deviceName);
+      // Don't let the previous song keep playing next to the previews
+      void spotifyConnect.pause(roomCode);
     }
     return null;
   }
+  if (speakerSeq.get(roomCode) !== seq) return null;
+  const result = { deviceName: speaker.deviceName };
+  turnSpeakers.set(roomCode, result);
+  void verifySpeaker(roomCode, card, speaker.deviceName, seq);
+  return result;
+}
+
+/**
+ * Spotify can accept a play request and still play nothing (song not available in the
+ * account's country, device asleep, autoplay blocked on the TV). Then the turn would stay
+ * silent on every device. Check what the account really plays; if it isn't the turn's song,
+ * switch this turn to previews. When the check itself fails we leave it alone.
+ */
+async function verifySpeaker(roomCode: string, card: Card, deviceName: string, seq: number): Promise<void> {
+  if (process.env.TEST_MODE === 'true') return;
+  const superseded = () => speakerSeq.get(roomCode) !== seq || pendingCards.get(roomCode) !== card;
+  let seen = 'nothing';
+  for (const delay of SPEAKER_CHECK_DELAYS_MS) {
+    await new Promise(r => setTimeout(r, delay));
+    if (superseded()) return;
+    let now: Awaited<ReturnType<typeof spotifyConnect.nowPlaying>>;
+    try {
+      now = await spotifyConnect.nowPlaying(roomCode);
+    } catch (err) {
+      console.warn(`[Spotify Connect] playback check failed in ${roomCode}:`, err instanceof Error ? err.message : err);
+      return;
+    }
+    if (superseded()) return;
+    const isTurnSong = now.trackId === card.trackId || now.linkedFromId === card.trackId;
+    if (isTurnSong && now.isPlaying) return;
+    seen = `${now.trackId ?? 'no track'}${now.isPlaying ? ' playing' : ' paused'}`;
+  }
+  console.warn(
+    `[Spotify Connect] track ${card.trackId} did not play on ${deviceName} in ${roomCode} (Spotify reports ${seen}) — previews this turn`,
+  );
+  const room = store.get(roomCode);
+  if (!room) return;
+  logSpotifyFallback(roomCode, deviceName);
+  pauseSpeaker(room);
+  void broadcastTurnAudio(roomCode);
 }
 
 type TurnStartedPayload = Parameters<ServerToClientEvents['turn:started']>[0];
@@ -505,11 +573,69 @@ async function emitTurnSnapshot(
       activeId,
       ar.currentCard,
       streamUrl,
-      turnEndsAtFor(room),
+      turnDeadlines.has(room.code) ? turnDeadlines.get(room.code)! : turnEndsAtFor(room),
       inPlacePhase && !speaker ? Date.now() + 600 : 0,
       speaker,
     ),
   );
+}
+
+/**
+ * The turn's audio changed mid-turn (owner switched mode or device, Spotify failed):
+ * send the current turn again to the whole room with the new audio. Previews restart
+ * from the beginning in sync; the Spotify song starts from the beginning on the device.
+ */
+async function broadcastTurnAudio(roomCode: string): Promise<void> {
+  const room = store.get(roomCode);
+  const ar = room?.activeRound;
+  const card = pendingCards.get(roomCode);
+  if (!room || room.status !== 'round_active' || !ar?.currentCard || !ar.currentTurn || !card) return;
+  if (ar.currentTurn.phase === 'flip') return;
+
+  const speaker = turnSpeakers.get(roomCode) ?? null;
+  const streamUrl = speaker ? null : await resolveTurnStreamUrl(card);
+  // Still the same turn after resolving the preview?
+  const latest = store.get(roomCode);
+  if (pendingCards.get(roomCode) !== card || !latest?.activeRound?.currentTurn) return;
+  if (latest.activeRound.currentTurn.phase === 'flip') return;
+  if ((turnSpeakers.get(roomCode) ?? null) !== speaker) return; // changed again meanwhile; that call re-sends
+
+  io.to(roomCode).emit(
+    'turn:started',
+    buildTurnStartedPayload(
+      latest,
+      latest.activeRound.currentTurn.activeId,
+      { ...latest.activeRound.currentCard!, streamUrl },
+      streamUrl,
+      turnDeadlines.has(roomCode) ? turnDeadlines.get(roomCode)! : turnEndsAtFor(latest),
+      speaker ? 0 : Date.now() + 600,
+      speaker,
+    ),
+  );
+}
+
+/**
+ * Apply an audio change (mode, device) to the turn that is playing right now.
+ * `before`: the turn's speaker before the change (the caller may already have paused it).
+ */
+async function retuneTurnAudio(
+  roomCode: string,
+  before: { deviceName: string } | null = turnSpeakers.get(roomCode) ?? null,
+): Promise<void> {
+  const room = store.get(roomCode);
+  const card = pendingCards.get(roomCode);
+  const phase = room?.activeRound?.currentTurn?.phase;
+  if (!room || room.status !== 'round_active' || !card || !phase || phase === 'flip') return;
+  if (engine.spotifySpeaker(room)) {
+    const seq = (speakerSeq.get(roomCode) ?? 0) + 1; // the one playOnSpeaker takes
+    await playOnSpeaker(roomCode, card);
+    if (speakerSeq.get(roomCode) !== seq) return; // a newer change re-sends the turn
+  } else if (turnSpeakers.has(roomCode)) {
+    pauseSpeaker(room);
+  }
+  const after = turnSpeakers.get(roomCode) ?? null;
+  if (before === null && after === null) return; // previews before and after: let them play on
+  await broadcastTurnAudio(roomCode);
 }
 
 async function startTurn(roomCode: string): Promise<void> {
@@ -574,6 +700,7 @@ async function startTurn(roomCode: string): Promise<void> {
   store.set(updatedRoom);
 
   const turnEndsAt = turnEndsAtFor(updatedRoom);
+  turnDeadlines.set(roomCode, turnEndsAt);
   schedulePlaceTurnTimeout(roomCode, activeId, placeTimeoutMs(updatedRoom));
 
   io.to(roomCode).emit(
@@ -1188,9 +1315,13 @@ io.on('connection', (socket) => {
     if (!room) return;
     try {
       const updated = engine.setAudioMode(room, data.mode === 'spotify' ? 'spotify' : 'previews');
+      if (updated.audio.mode === room.audio.mode) return;
+      const before = turnSpeakers.get(room.code) ?? null;
       if (updated.audio.mode === 'previews') pauseSpeaker(updated);
       store.set(updated);
       io.to(room.code).emit('room:updated', updated);
+      // Takes effect on the turn that's playing, not only the next one
+      void retuneTurnAudio(room.code, before);
     } catch (err) {
       socket.emit('error', err instanceof Error ? err.message : 'Could not change audio');
     }
@@ -1217,6 +1348,10 @@ io.on('connection', (socket) => {
       const updated = engine.setSpotifyDevice(latest, device.id, device.name);
       store.set(updated);
       io.to(room.code).emit('room:updated', updated);
+      // Move the song that's playing to the new device
+      if (latest.audio.spotify?.deviceId !== device.id && updated.audio.mode === 'spotify') {
+        void retuneTurnAudio(room.code);
+      }
     } catch (err) {
       socket.emit('error', err instanceof Error ? err.message : 'Could not select the Spotify device');
     }
@@ -1281,11 +1416,13 @@ io.on('connection', (socket) => {
   socket.on('audio:unlink', () => {
     const room = ownedRoom();
     if (!room) return;
+    const hadSpeaker = turnSpeakers.has(room.code);
     pauseSpeaker(room);
     spotifyConnect.unlink(room.code);
     const updated = engine.setSpotifyAccount(room, null);
     store.set(updated);
     io.to(room.code).emit('room:updated', updated);
+    if (hadSpeaker) void broadcastTurnAudio(room.code);
   });
 
   // ------------------------------------------------------------------

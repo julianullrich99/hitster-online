@@ -27,6 +27,11 @@ const LOGIN_TTL_MS = 10 * 60 * 1000;
 const REFRESH_MARGIN_MS = 60 * 1000;
 /** Connect devices often need a moment after a transfer before they accept play */
 const TRANSFER_SETTLE_MS = 800;
+/**
+ * Give up on a Spotify request after this long. Without it a request Spotify never answers
+ * kept a turn from starting at all (the game hung).
+ */
+export const REQUEST_TIMEOUT_MS = 5000;
 
 export interface PendingLogin {
   roomCode: string;
@@ -73,6 +78,22 @@ interface ProfileResponse {
   id: string;
   display_name: string | null;
   product?: string;
+}
+
+/** What the account is playing right now (GET /me/player) */
+export interface NowPlaying {
+  /** Track id, or null when nothing is loaded */
+  trackId: string | null;
+  /** Id the track was relinked from (another market's copy of the same song), if any */
+  linkedFromId: string | null;
+  deviceId: string | null;
+  isPlaying: boolean;
+}
+
+interface PlayerResponse {
+  is_playing: boolean;
+  device?: { id: string | null } | null;
+  item?: { id: string | null; linked_from?: { id: string | null } | null } | null;
 }
 
 interface DevicesResponse {
@@ -143,6 +164,7 @@ export class SpotifyConnect {
 
     const res = await this.fetchFn(`${API_BASE}/me`, {
       headers: { Authorization: `Bearer ${token.access_token}` },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!res.ok) {
       // 403 here usually means the account isn't on the app's allowlist (development mode)
@@ -259,14 +281,30 @@ export class SpotifyConnect {
       await new Promise(r => setTimeout(r, TRANSFER_SETTLE_MS));
       res = await this.api(roomCode, 'PUT', path, body);
     }
-    if (!res.ok) throw new SpotifyConnectError(`Spotify play failed (${res.status})`);
+    if (!res.ok) throw new SpotifyConnectError(`Spotify play failed (${res.status}) for track ${trackId}`);
   }
 
-  /** Best-effort pause (round over, room closed). */
-  async pause(roomCode: string, deviceId: string): Promise<void> {
+  /** What the linked account is playing (null track when nothing is loaded). */
+  async nowPlaying(roomCode: string): Promise<NowPlaying> {
+    // market=from_token: a relinked track reports the id we asked for in linked_from
+    const res = await this.api(roomCode, 'GET', '/me/player?market=from_token');
+    if (res.status === 204) return { trackId: null, linkedFromId: null, deviceId: null, isPlaying: false };
+    if (!res.ok) throw new SpotifyConnectError(`Could not read Spotify playback (${res.status})`);
+    const body = (await res.json()) as PlayerResponse;
+    return {
+      trackId: body.item?.id ?? null,
+      linkedFromId: body.item?.linked_from?.id ?? null,
+      deviceId: body.device?.id ?? null,
+      isPlaying: body.is_playing,
+    };
+  }
+
+  /** Best-effort pause (round over, room closed). Without a device: whatever device is playing. */
+  async pause(roomCode: string, deviceId?: string): Promise<void> {
     if (!this.links.has(roomCode)) return;
     try {
-      await this.api(roomCode, 'PUT', `/me/player/pause?device_id=${encodeURIComponent(deviceId)}`);
+      const query = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
+      await this.api(roomCode, 'PUT', `/me/player/pause${query}`);
     } catch {
       // Already paused / device gone — nothing to do
     }
@@ -281,6 +319,7 @@ export class SpotifyConnect {
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   }
 
@@ -309,6 +348,7 @@ export class SpotifyConnect {
         Authorization: `Basic ${Buffer.from(`${this.clientId}:${this.clientSecret}`).toString('base64')}`,
       },
       body: new URLSearchParams(params).toString(),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!res.ok) throw new SpotifyConnectError(`Spotify login failed (${res.status})`);
     return (await res.json()) as TokenResponse;

@@ -97,6 +97,51 @@ describe('SpotifyConnect', () => {
     await expect(connect.play('ROOM', 'dev1', 'abc')).rejects.toThrow('403');
   });
 
+  it('names the track when playback keeps failing (for the logs)', async () => {
+    const { connect } = await linked({
+      'PUT /me/player/play': [{ status: 404 }],
+      'PUT /me/player': [{ status: 404 }],
+    });
+    await expect(connect.play('ROOM', 'dev1', 'abc')).rejects.toThrow('Spotify play failed (404) for track abc');
+  });
+
+  it('gives every Spotify request a timeout, so a silent Spotify cannot hang a turn', async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const f = fakeFetch({
+      'POST accounts.spotify.com/api/token': [{ status: 200, body: TOKEN }],
+      'GET /v1/me': [{ status: 200, body: { id: 'a', display_name: 'A', product: 'premium' } }],
+      'PUT /me/player/play': [{ status: 204 }],
+    });
+    const spy = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      signals.push(init?.signal);
+      return f.fn(input, init);
+    }) as typeof fetch;
+    const connect = new SpotifyConnect('id', 'secret', spy);
+    const state = new URL(connect.beginLogin('ROOM', 'owner', 'https://x/cb')).searchParams.get('state')!;
+    await connect.completeLogin(connect.takeLogin(state)!, 'code');
+    await connect.play('ROOM', 'dev1', 'abc');
+    expect(signals).toHaveLength(3);
+    for (const signal of signals) expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('reports what the account is playing, including relinked tracks', async () => {
+    const { connect, calls } = await linked({
+      'GET /me/player?': [
+        { status: 200, body: { is_playing: true, device: { id: 'dev1' }, item: { id: 'xyz', linked_from: { id: 'abc' } } } },
+        { status: 204 },
+      ],
+    });
+    expect(await connect.nowPlaying('ROOM')).toEqual({ trackId: 'xyz', linkedFromId: 'abc', deviceId: 'dev1', isPlaying: true });
+    expect(calls.find(c => c.url.includes('/me/player?'))!.url).toContain('market=from_token');
+    expect(await connect.nowPlaying('ROOM')).toEqual({ trackId: null, linkedFromId: null, deviceId: null, isPlaying: false });
+  });
+
+  it('pauses whatever device is playing when no device is given', async () => {
+    const { connect, calls } = await linked({ 'PUT /me/player/pause': [{ status: 204 }] });
+    await connect.pause('ROOM');
+    expect(calls.find(c => c.url.includes('/pause'))!.url).toMatch(/\/me\/player\/pause$/);
+  });
+
   it('lists usable devices only', async () => {
     const { connect } = await linked({
       'GET /me/player/devices': [{

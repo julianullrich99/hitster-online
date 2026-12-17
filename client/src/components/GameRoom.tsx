@@ -902,6 +902,56 @@ function AudioSettings({ room, sessionId, controls }: { room: Room; sessionId: s
   );
 }
 
+/**
+ * Audio settings during a round (header button → dialog), for whoever manages the audio.
+ * A change applies to the song that's playing right now (the server re-sends the turn).
+ */
+function RoundAudioButton({ room, sessionId, controls }: { room: Room; sessionId: string; controls: AudioControls }) {
+  const [open, setOpen] = useState(false);
+  const t = useT();
+  const { spotify } = room.audio;
+  // Mirrors engine.canManageAudio
+  if (room.ownerId !== sessionId && spotify?.linkedBy !== sessionId) return null;
+  const openDialog = () => {
+    setOpen(true);
+    if (spotify) controls.onListSpotifyDevices(); // devices come and go — refresh on open
+  };
+  return (
+    <>
+      <button
+        type="button"
+        className="mute-toggle"
+        aria-label={t('audioSettings.openLabel')}
+        title={t('audioSettings.openLabel')}
+        onClick={openDialog}
+        data-testid="round-audio-btn"
+      >
+        🎵
+      </button>
+      {open && (
+        <div className="modal-overlay" onClick={() => setOpen(false)}>
+          <div
+            className="modal-box round-audio-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('audioSettings.title')}
+            onClick={e => e.stopPropagation()}
+            data-testid="round-audio-dialog"
+          >
+            <AudioSettings room={room} sessionId={sessionId} controls={controls} />
+            <div className="lobby-local-hint">{t('audioSettings.liveHint')}</div>
+            <div className="modal-actions">
+              <button type="button" className="lobby-team-btn" onClick={() => setOpen(false)}>
+                {t('common.close')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 // ── Lobby screen ──────────────────────────────────────────────────────────────
 
 const MODES: { value: GameMode; desc: MessageKey }[] = [
@@ -1647,6 +1697,7 @@ export default function GameRoom({
             />
           )}
           <LanguageSwitcher />
+          <RoundAudioButton room={room} sessionId={primaryId} controls={audioControls} />
           <MuteToggle />
           <button type="button" className="header-leave-btn" onClick={onLeave} data-testid="leave-btn">
             {t('common.leave')}

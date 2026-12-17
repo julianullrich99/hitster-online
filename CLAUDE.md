@@ -135,7 +135,7 @@ The single exception is the optional **Connect Spotify** for full-song playback 
 - The app is in Spotify development mode (tiny request quota, many endpoints blocked). Read track data from the public embed pages where possible and keep Web API calls rare and cached — see `docs/REQUIREMENTS.md` §2.3. Test against the live API sparingly: exhausting the quota blocks the app (incl. production) for hours.
 - Preview MP3s come from `track.preview_url` or, when null, the embed page; tracks without any preview resolve per turn and show "Preview unavailable".
 - Never expose `SPOTIFY_CLIENT_ID` or `SPOTIFY_CLIENT_SECRET` to the client.
-- Full songs (lobby **Audio** setting): the server plays each turn's track on one Spotify Connect device (`turn:started.speaker` set, `playAt` 0); every browser stays silent. Failure → that turn falls back to previews.
+- Full songs (lobby **Audio** setting): the server plays each turn's track on one Spotify Connect device (`turn:started.speaker` set, `playAt` 0); every browser stays silent. Failure (error, 5s timeout, or Spotify not actually playing the song ~3s later) → that turn falls back to previews. The owner can change mode/device mid-round (🎵 in the header); it applies to the current turn via a room-wide `turn:started` re-send.
 
 ### 7. Audio playback sync
 When a turn starts, the server emits:

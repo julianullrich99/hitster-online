@@ -143,6 +143,8 @@ export const en: Messages = {
   // ── Audio settings (lobby) ──
   'audioSettings.note': '🔊 Full songs play on {device} via Spotify — your device stays silent.',
   'audioSettings.title': 'Audio',
+  'audioSettings.openLabel': 'Audio settings',
+  'audioSettings.liveHint': 'Changes apply to the song that is playing now.',
   'audioSettings.previews': '30s previews',
   'audioSettings.previewsDesc': 'Plays on every device',
   'audioSettings.full': 'Full songs',

@@ -604,6 +604,13 @@ body {
   color: #a78bfa;
   margin-bottom: 24px;
 }
+.round-audio-modal {
+  max-height: 85vh;
+  max-height: 85dvh;
+  overflow-y: auto;
+  padding: 20px;
+}
+.round-audio-modal .lobby-config-section { margin-bottom: 12px; }
 .modal-actions {
   display: flex;
   gap: 12px;

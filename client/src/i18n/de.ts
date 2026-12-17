@@ -155,6 +155,8 @@ export const de = {
   // ── Audio settings (lobby) ──
   'audioSettings.note': '🔊 Ganze Songs laufen über Spotify auf {device} – dein Gerät bleibt stumm.',
   'audioSettings.title': 'Audio',
+  'audioSettings.openLabel': 'Audio-Einstellungen',
+  'audioSettings.liveHint': 'Änderungen gelten sofort für den laufenden Song.',
   'audioSettings.previews': '30-s-Vorschauen',
   'audioSettings.previewsDesc': 'Laufen auf jedem Gerät',
   'audioSettings.full': 'Ganze Songs',
