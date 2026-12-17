@@ -9,7 +9,7 @@ export const CHALLENGE_WINDOW_MS = 3_000;
 export const GAME_LOG_MAX_ENTRIES = 50;
 
 /** How long the inline flip reveal (card + badge) stays visible (ms). */
-export const FLIP_REVEAL_DISPLAY_MS = 2_000;
+export const FLIP_REVEAL_DISPLAY_MS = 5_000;
 
 /** Selectable time (seconds) to listen and place before the turn is auto-skipped. null = no limit. Server may shorten in TEST_MODE. */
 export const TURN_SECONDS_OPTIONS: readonly (number | null)[] = [30, 60, 90, 120, 180, null];

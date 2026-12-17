@@ -121,7 +121,8 @@ error:*
 Server emits to rooms using `io.to(roomCode).emit(...)`. Never emit to individual sockets for game events.
 
 ### 4. No database
-State is a `Map<string, Room>` held in memory. Do not introduce a database, Redis, or any persistence layer. Rooms are lost on server restart — this is acceptable.
+State is a `Map<string, Room>` held in memory. Do not introduce a database, Redis, or any persistence layer.
+The one approved exception is the **restart handoff** (`server/src/rooms/handoff.ts`): on SIGTERM the server writes all rooms and their runtime (deck, card in play, timer deadlines, sealed Spotify login, year cache) to `HANDOFF_FILE`; the next server reads it on start, deletes it at once and resumes every game (players' browsers reconnect and rejoin). Files older than 10 min are ignored. When you add per-room runtime state in `index.ts`, add it to `captureHandoff`/`restoreHandoff` too, or a deploy will lose it mid-game.
 
 ### 5. No user authentication
 Players are identified by a `sessionId` (UUID generated client-side on first visit, stored in `sessionStorage`) and enter only a name. No email, no login, no JWT, no cookies. The room owner is simply the player whose `sessionId` created the room.
@@ -163,7 +164,7 @@ The server logs every game/audio step as `[ROOM] area: message` (areas: `round`,
 | Same year | Placing before or after a card with the same year counts as correct |
 | Challenge | Non-placing participants (not spectators) can challenge during 3s window after placement. Wrong placement → challenger steals card. Correct → challenger loses a token. |
 | Unrevealed song | Only active player sees blurred album art; others hear audio without title/artist/year until flip. |
-| Flip reveal | Result shown ~2s (`FLIP_REVEAL_DISPLAY_MS`); server delays next turn accordingly. |
+| Flip reveal | Result shown ~5s (`FLIP_REVEAL_DISPLAY_MS`); server delays next turn accordingly. |
 | Spectator | Joining mid-round: watch only; plays next round; cannot challenge. |
 | Game log | Server-maintained `activeRound.gameLog`; client renders; survives late join. |
 | Leave room | Header **Leave** emits `room:leave` (removes the player between rounds, offline mid-round) and reloads to the entry page. |

@@ -105,7 +105,7 @@ Each turn has three phases:
 
 **PLACE** — The placing player selects a position on their timeline. The card is placed face-down. A **3-second challenge window** then opens for non-placing participants (not spectators).
 
-**FLIP** — The card is revealed with a short animation; the correct/wrong result stays visible for **2 seconds** before the next turn starts. Placement is correct if the release year fits chronologically between its neighbours (same year as a neighbour also counts as correct). If correct, the card stays on the timeline. If incorrect, the card is discarded.
+**FLIP** — The card is revealed with a short animation; the correct/wrong result stays visible for **5 seconds** before the next turn starts. Placement is correct if the release year fits chronologically between its neighbours (same year as a neighbour also counts as correct). If correct, the card stays on the timeline. If incorrect, the card is discarded.
 
 #### Token Mechanics
 
@@ -229,7 +229,7 @@ Each turn has three phases:
 4. Other participants: audio only until flip; **Challenge** under placed card during challenge window (watch timeline UI)
 5. Spectators: watch active timeline + server game log; cannot challenge
 6. Active player confirms position → `turn:placed` → challenge window (`CHALLENGE_WINDOW_MS`, 3s)
-7. Timer expires → `turn:flipped` → inline reveal (~2s) → server waits `FLIP_REVEAL_DISPLAY_MS` → next turn
+7. Timer expires → `turn:flipped` → inline reveal (~5s) → server waits `FLIP_REVEAL_DISPLAY_MS` → next turn
 8. In Pro/Expert: card only lands on timeline if placing player named correctly (`currentTurn.named === true`)
 9. Win check → `round:ended` or advance to next turn
 
@@ -249,7 +249,7 @@ LOBBY → ROUND_ACTIVE → ROUND_ENDED → LOBBY (next round)
 | 2 | Team placement | Any team member can place; first click confirms. |
 | 3 | Challenge window | 3 seconds after placement (`CHALLENGE_WINDOW_MS`). |
 | 8 | Unrevealed track privacy | Only the active player sees blurred album art; others hear audio without title/artist/year until flip. |
-| 9 | Flip reveal pacing | Client shows result for 2s (`FLIP_REVEAL_DISPLAY_MS`); server delays next turn by the same interval. |
+| 9 | Flip reveal pacing | Client shows result for 5s (`FLIP_REVEAL_DISPLAY_MS`); server delays next turn by the same interval. |
 | 10 | Spectators | Mid-round joiners are spectators until the next round; no challenge UI. |
 | 11 | Server game log | `activeRound.gameLog` appended on server; clients render for all (including late joiners). |
 | 12 | Empty room cleanup | Delete room when all participants offline (~60s grace; 5s in test mode). |
