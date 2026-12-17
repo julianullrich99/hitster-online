@@ -166,6 +166,7 @@ Each turn has three phases:
   - **Playlist URL**: read via its embed page (max. 100 tracks).
   - The `genre:` search filter is not used — it returns mostly obscure tracks.
 - Release years must be the song's year: tracks outside a requested decade are dropped; without a decade, remasters/compilations get their earliest release year via search (capped per deck) or are dropped. Version suffixes (" - 2013 Remaster", "(Original Single Mix)") are removed from titles.
+- Songs Spotify can't play in the server's country are left out of every deck: embed pages say so per track (`isPlayable: false`, e.g. `COUNTRY_RESTRICTED`), API search results via `is_playable` for `SPOTIFY_MARKET`. Costs no extra requests. (The server's country should match the players' Spotify accounts.)
 - API responses and embed data are cached in memory. On a quota 429 the server stops calling the API until Retry-After; on embed 429 it uses cached data only for 10 minutes.
 
 ### 2.4 Audio Playback
@@ -181,7 +182,7 @@ Each turn has three phases:
 - The owner (or linker) picks one Spotify Connect device of that account (phone app, desktop app, TV, speaker). Each turn the server tells Spotify to play the song from the start on that device; every browser in the room stays silent and shows "Playing on <device>". The song keeps playing through the flip and is replaced by the next turn's song; it pauses when the round or game ends.
 - Tokens stay on the server, in memory, per room (never in `Room` state, never sent to a client). Unlinking or deleting the room drops them.
 - If playback fails (device offline, Premium lapsed, quota), that turn falls back to previews on every device and the game log says so. Every Spotify request gives up after 5s, so a Spotify that doesn't answer can't hold up the next turn.
-- Spotify sometimes accepts the play request and plays nothing (song not available in the account's country, device asleep, autoplay blocked on the TV). The server checks what the account really plays ~1.5s and ~3s after the start; if it still isn't the turn's song, that turn also switches to previews (game log line). The server log names the track and device of every failed start.
+- Spotify sometimes accepts the play request and plays nothing (song not available in the account's country, device asleep, autoplay blocked on the TV). The server checks what the account really plays ~1.5s and ~3s after the start; Spotify reporting another track or none means the song can't play: the card is discarded unseen and the same player gets a new one (game log "New song drawn"), at most twice per turn and only before the card is placed. The song loaded but not playing means the device is the problem: that turn switches to previews (game log line). The server log names the track and device of every failed start.
 - The Spotify app on the playing device shows the song title — the lobby tells the owner to keep it out of sight.
 - Spotify development mode: only accounts added under *User Management* in the Spotify dashboard can log in (max. 5), and the app's redirect URI (`<origin>/api/spotify/connect/callback`, HTTPS or `http://127.0.0.1`) must be registered there.
 

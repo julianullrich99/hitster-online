@@ -137,7 +137,9 @@ export type GameLogEvent =
   | { event: 'named'; who: string; result: 'counts' | 'gained' | 'max'; coins: number }
   | { event: 'turn_skipped'; who: string; reason: 'disconnect' | 'timeout' }
   | { event: 'kicked'; who: string }
-  | { event: 'spotify_fallback'; device: string };
+  | { event: 'spotify_fallback'; device: string }
+  /** The full song didn't start on the device (e.g. not available in the country) — new card drawn */
+  | { event: 'spotify_song_replaced'; device: string };
 
 /** Standard game-log line: an event plus a unique id. */
 export type GameLogLine = GameLogEvent & { id: string };

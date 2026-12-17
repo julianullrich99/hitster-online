@@ -290,6 +290,8 @@ export const en: Messages = {
   'log.kicked.result': 'Left the round',
   'log.spotify_fallback.action': 'couldn\'t play on {device}',
   'log.spotify_fallback.result': 'Playing the preview on every device',
+  'log.spotify_song_replaced.action': 'song didn\'t play on {device}',
+  'log.spotify_song_replaced.result': 'New song drawn',
   'log.flip.correct': '✓ Correct!',
   'log.flip.wrong': '✗ Wrong',
 

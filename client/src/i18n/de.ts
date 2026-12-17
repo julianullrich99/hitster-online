@@ -302,6 +302,8 @@ export const de = {
   'log.kicked.result': 'Hat die Runde verlassen',
   'log.spotify_fallback.action': 'konnte nicht auf {device} abspielen',
   'log.spotify_fallback.result': 'Die Vorschau läuft auf jedem Gerät',
+  'log.spotify_song_replaced.action': 'Song lief nicht auf {device}',
+  'log.spotify_song_replaced.result': 'Neuer Song gezogen',
   'log.flip.correct': '✓ Richtig!',
   'log.flip.wrong': '✗ Falsch',
 

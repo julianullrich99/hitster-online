@@ -85,6 +85,12 @@ function describe(entry: GameLogLine, t: TFunction): { who: string; action: stri
         action: esc(t('log.spotify_fallback.action', { device: entry.device })),
         result: esc(t('log.spotify_fallback.result')),
       };
+    case 'spotify_song_replaced':
+      return {
+        who: 'Spotify',
+        action: esc(t('log.spotify_song_replaced.action', { device: entry.device })),
+        result: esc(t('log.spotify_song_replaced.result')),
+      };
   }
   // An event this client doesn't know yet (newer server)
   return null;

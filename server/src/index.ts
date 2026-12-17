@@ -144,6 +144,13 @@ const turnDeadlines = new Map<string, number | null>();
 /** Check this long after play that the song really plays, and once more before giving up */
 const SPEAKER_CHECK_DELAYS_MS = [1500, 1500];
 
+/** A song that won't start on the device is swapped for a new card at most this often per turn */
+const MAX_SONG_REPLACEMENTS = 2;
+// roomCode → songs replaced in the current turn
+const songReplacements = new Map<string, number>();
+// rooms whose next startTurn replaces the current turn's song (same player, new card)
+const replacingSong = new Set<string>();
+
 // playerId → pending disconnect-skip timer (so it can be cancelled on reconnect)
 const disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -293,6 +300,8 @@ function purgeRoomRuntime(roomCode: string): void {
   turnSpeakers.delete(roomCode);
   speakerSeq.delete(roomCode);
   turnDeadlines.delete(roomCode);
+  songReplacements.delete(roomCode);
+  replacingSong.delete(roomCode);
   tvDevices.delete(roomCode);
   clearPlaceTurnTimer(roomCode);
   clearChallengeTimer(roomCode);
@@ -497,6 +506,7 @@ async function verifySpeaker(roomCode: string, card: Card, deviceName: string, s
   if (process.env.TEST_MODE === 'true') return;
   const superseded = () => speakerSeq.get(roomCode) !== seq || pendingCards.get(roomCode) !== card;
   let seen = 'nothing';
+  let songLoaded = false;
   for (const delay of SPEAKER_CHECK_DELAYS_MS) {
     await new Promise(r => setTimeout(r, delay));
     if (superseded()) return;
@@ -510,7 +520,22 @@ async function verifySpeaker(roomCode: string, card: Card, deviceName: string, s
     if (superseded()) return;
     const isTurnSong = now.trackId === card.trackId || now.linkedFromId === card.trackId;
     if (isTurnSong && now.isPlaying) return;
+    songLoaded = isTurnSong;
     seen = `${now.trackId ?? 'no track'}${now.isPlaying ? ' playing' : ' paused'}`;
+  }
+  // Another track or none: this song can't play (e.g. not available in the country) — draw
+  // a new one. The song loaded but paused: the device is the problem — a new song won't help.
+  if (!songLoaded && replaceSong(roomCode)) {
+    console.warn(
+      `[Spotify Connect] track ${card.trackId} did not play on ${deviceName} in ${roomCode} (Spotify reports ${seen}) — new song`,
+    );
+    const latest = store.get(roomCode);
+    if (latest) {
+      const withLog = gameLog.logSpotifySongReplaced(latest, deviceName);
+      store.set(withLog);
+      io.to(roomCode).emit('room:updated', withLog);
+    }
+    return;
   }
   console.warn(
     `[Spotify Connect] track ${card.trackId} did not play on ${deviceName} in ${roomCode} (Spotify reports ${seen}) — previews this turn`,
@@ -520,6 +545,24 @@ async function verifySpeaker(roomCode: string, card: Card, deviceName: string, s
   logSpotifyFallback(roomCode, deviceName);
   pauseSpeaker(room);
   void broadcastTurnAudio(roomCode);
+}
+
+/**
+ * Discard the turn's card (nobody has seen it) and start the same player's turn again with
+ * the next card. Only before the card is placed, at most MAX_SONG_REPLACEMENTS times per turn,
+ * and while the deck has cards. Returns false when it didn't.
+ */
+function replaceSong(roomCode: string): boolean {
+  const room = store.get(roomCode);
+  const turn = room?.activeRound?.currentTurn;
+  if (!room || room.status !== 'round_active' || turn?.phase !== 'place') return false;
+  if ((songReplacements.get(roomCode) ?? 0) >= MAX_SONG_REPLACEMENTS) return false;
+  if ((liveDecks.get(roomCode)?.length ?? 0) === 0) return false;
+  clearPlaceTurnTimer(roomCode);
+  pendingCards.delete(roomCode);
+  replacingSong.add(roomCode);
+  void startTurn(roomCode);
+  return true;
 }
 
 type TurnStartedPayload = Parameters<ServerToClientEvents['turn:started']>[0];
@@ -639,6 +682,9 @@ async function retuneTurnAudio(
 }
 
 async function startTurn(roomCode: string): Promise<void> {
+  // Same turn with a new song, or a new turn (the replacement count starts over)
+  songReplacements.set(roomCode, replacingSong.delete(roomCode) ? (songReplacements.get(roomCode) ?? 0) + 1 : 0);
+
   const room = store.get(roomCode);
   if (!room?.activeRound) return;
 

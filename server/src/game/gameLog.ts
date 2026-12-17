@@ -123,3 +123,7 @@ export function logKick(room: Room, playerName: string): Room {
 export function logSpotifyFallback(room: Room, deviceName: string): Room {
   return logEvent(room, { event: 'spotify_fallback', device: deviceName });
 }
+
+export function logSpotifySongReplaced(room: Room, deviceName: string): Room {
+  return logEvent(room, { event: 'spotify_song_replaced', device: deviceName });
+}

@@ -112,9 +112,19 @@ describe('extractEmbedPlaylistTracks', () => {
       ],
     });
     expect(extractEmbedPlaylistTracks(html)).toEqual([
-      { trackId: '2WfaOiMkCvy7F5fcp2zZ8L', title: 'Take on Me', artist: 'a-ha', previewUrl: 'https://p.scdn.co/mp3-preview/abc' },
-      { trackId: '0000000000000000000001', title: 'No preview', artist: 'X', previewUrl: null },
+      { trackId: '2WfaOiMkCvy7F5fcp2zZ8L', title: 'Take on Me', artist: 'a-ha', previewUrl: 'https://p.scdn.co/mp3-preview/abc', playable: true },
+      { trackId: '0000000000000000000001', title: 'No preview', artist: 'X', previewUrl: null, playable: true },
     ]);
+  });
+
+  it('marks tracks Spotify cannot play in this country', () => {
+    const html = embedHtml({
+      trackList: [
+        { uri: 'spotify:track:3xMpFF5Xap6bUd60LCRK4b', title: 'Blocked', subtitle: 'X', isPlayable: false, playabilityReason: 'COUNTRY_RESTRICTED' },
+        { uri: 'spotify:track:2WfaOiMkCvy7F5fcp2zZ8L', title: 'Fine', subtitle: 'Y', isPlayable: true },
+      ],
+    });
+    expect(extractEmbedPlaylistTracks(html).map(t => t.playable)).toEqual([false, true]);
   });
 
   it('returns [] for pages without data', () => {
@@ -139,6 +149,7 @@ describe('extractEmbedTrack', () => {
       releaseYear: 1982,
       albumArt: 'big',
       previewUrl: 'https://p.scdn.co/mp3-preview/e73',
+      playable: true,
     });
   });
 });

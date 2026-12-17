@@ -7,6 +7,7 @@ import {
   logNamed,
   logAutoSkip,
   logSpotifyFallback,
+  logSpotifySongReplaced,
 } from './gameLog';
 import type { Card, Room, RoundConfig } from '../../../shared/types';
 
@@ -63,5 +64,6 @@ describe('game log', () => {
     const room = startedRoom();
     expect(log(logAutoSkip(room, 'p2', 'timeout'))).toEqual([{ event: 'turn_skipped', who: 'Bob', reason: 'timeout' }]);
     expect(log(logSpotifyFallback(room, 'Kitchen'))).toEqual([{ event: 'spotify_fallback', device: 'Kitchen' }]);
+    expect(log(logSpotifySongReplaced(room, 'TV'))).toEqual([{ event: 'spotify_song_replaced', device: 'TV' }]);
   });
 });

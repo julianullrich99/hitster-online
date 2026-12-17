@@ -40,6 +40,8 @@ interface SpotifyTrack {
   name: string;
   artists: Array<{ id: string; name: string }>;
   preview_url: string | null;
+  /** Present when the request names a market: false = not playable there */
+  is_playable?: boolean;
   external_urls?: { spotify?: string };
   album: {
     name?: string;
@@ -307,12 +309,17 @@ export class SpotifyClient {
     this.embedBlockedUntil = Date.now() + EMBED_COOLDOWN_MS;
   }
 
+  /** A playlist's tracks that Spotify can play here (country-restricted ones are dropped). */
   private async embedPlaylist(playlistId: string): Promise<EmbedPlaylistTrack[]> {
     const cached = this.embedPlaylistCache.get(playlistId);
     if (cached) return cached;
     if (this.isEmbedBlocked()) throw new EmbedRateLimitError();
     try {
-      const tracks = await fetchEmbedPlaylistTracks(playlistId);
+      const listed = await fetchEmbedPlaylistTracks(playlistId);
+      const tracks = listed.filter((t) => t.playable);
+      if (tracks.length < listed.length) {
+        console.log(`[Spotify] playlist ${playlistId}: ${listed.length - tracks.length} of ${listed.length} not playable here, skipped`);
+      }
       this.embedPlaylistCache.set(playlistId, tracks, 6 * HOUR_MS);
       return tracks;
     } catch (err) {
@@ -336,7 +343,7 @@ export class SpotifyClient {
         return null;
       }
     });
-    return tracks.filter((t): t is EmbedTrack => t !== null).map(candidateFromEmbed);
+    return tracks.filter((t): t is EmbedTrack => t !== null && t.playable).map(candidateFromEmbed);
   }
 
   // ── Release year correction ────────────────────────────────────────────────
@@ -447,7 +454,10 @@ export class SpotifyClient {
       );
       return result.ok ? (result.data.tracks?.items ?? []) : [];
     });
-    const candidates = pages.flat().filter((t): t is SpotifyTrack => !!t).map(candidateFromApi);
+    const candidates = pages
+      .flat()
+      .filter((t): t is SpotifyTrack => !!t && t.is_playable !== false)
+      .map(candidateFromApi);
     return this.finalizeDeck(shuffleArray(candidates), { range, limit });
   }
 

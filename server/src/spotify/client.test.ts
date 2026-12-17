@@ -13,6 +13,8 @@ interface FakeTrack {
   title: string;
   artist: string;
   date: string;
+  /** false = Spotify can't play it in this country */
+  playable?: boolean;
 }
 
 /** Spotify-shaped 22-char playlist id */
@@ -37,6 +39,7 @@ function playlistEmbedHtml(tracks: FakeTrack[]): string {
       title: t.title,
       subtitle: t.artist,
       audioPreview: { url: `https://p.scdn.co/mp3-preview/${t.id}` },
+      isPlayable: t.playable !== false,
     })),
   });
 }
@@ -48,6 +51,7 @@ function trackEmbedHtml(t: FakeTrack): string {
     artists: [{ name: t.artist }],
     releaseDate: { isoString: `${t.date}T00:00:00Z` },
     audioPreview: { url: `https://p.scdn.co/mp3-preview/${t.id}` },
+    isPlayable: t.playable !== false,
     visualIdentity: { image: [{ url: `https://img/${t.id}-64`, maxWidth: 64 }, { url: `https://img/${t.id}-640`, maxWidth: 640 }] },
   });
 }
@@ -72,6 +76,7 @@ function apiTrack(t: FakeTrack, albumName = 'Album') {
     name: t.title,
     artists: [{ id: 'a', name: t.artist }],
     preview_url: null,
+    is_playable: t.playable !== false,
     album: { name: albumName, album_type: 'album', images: [], release_date: t.date },
   };
 }
@@ -190,6 +195,17 @@ describe('SpotifyClient', () => {
       expect(apiCalls()).toHaveLength(0);
     });
 
+    it('leaves out year-search hits that are not playable in the market', async () => {
+      const hits = decade(2020, 10, 300).map((t, i) => (i < 2 ? { ...t, playable: false } : t));
+      installFakeSpotify({ playlists: {}, trackSearch: { 'year:2020': hits } });
+
+      const cards = await client.getTracksForLabel('2020s');
+
+      expect(cards.length).toBeGreaterThan(0);
+      expect(cards.map(c => c.trackId)).not.toContain(hits[0].id);
+      expect(cards.map(c => c.trackId)).not.toContain(hits[1].id);
+    });
+
     it('drops tracks dated outside the decade (re-releases)', async () => {
       const tracks = decade(1980, 20);
       tracks[0] = { ...tracks[0], title: 'Dreams - 2004 Remaster', date: '2004-01-01' };
@@ -214,6 +230,18 @@ describe('SpotifyClient', () => {
 
       expect(cards.map(c => c.title)).not.toContain('Wonderwall - Remastered');
       expect(apiCalls().every(u => !u.includes('/playlists/'))).toBe(true);
+    });
+
+    it('leaves out songs Spotify cannot play in this country', async () => {
+      const tracks = decade(1990, 10, 200).map((t, i) => (i < 3 ? { ...t, playable: false } : t));
+      installFakeSpotify({ playlists: { [pid('PL2')]: tracks } });
+
+      const cards = await client.getTracksForLabel(`https://open.spotify.com/playlist/${pid('PL2')}`);
+
+      expect(cards).toHaveLength(7);
+      expect(cards.map(c => c.trackId)).not.toEqual(expect.arrayContaining([tracks[0].id]));
+      // Blocked tracks are dropped before their track pages are fetched
+      expect(mockFetch.mock.calls.some(([u]) => String(u).includes(`/embed/track/${tracks[0].id}`))).toBe(false);
     });
 
     it('looks up the original year of a remaster when no decade bounds the deck', async () => {

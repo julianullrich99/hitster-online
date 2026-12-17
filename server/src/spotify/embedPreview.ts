@@ -75,6 +75,11 @@ export interface EmbedPlaylistTrack {
   title: string;
   artist: string;
   previewUrl: string | null;
+  /**
+   * False when Spotify can't play the track in the server's country (`isPlayable` on the
+   * embed page, e.g. COUNTRY_RESTRICTED). Such tracks would stay silent on a Connect device.
+   */
+  playable: boolean;
 }
 
 /**
@@ -91,6 +96,7 @@ export function extractEmbedPlaylistTracks(html: string): EmbedPlaylistTrack[] {
         title?: string;
         subtitle?: string;
         audioPreview?: { url?: string };
+        isPlayable?: boolean;
       }> } } } } };
     };
     const list = data?.props?.pageProps?.state?.data?.entity?.trackList ?? [];
@@ -104,6 +110,7 @@ export function extractEmbedPlaylistTracks(html: string): EmbedPlaylistTrack[] {
         title: item.title,
         artist: item.subtitle ?? '',
         previewUrl: typeof preview === 'string' && PREVIEW_MP3.test(preview) ? preview : null,
+        playable: item.isPlayable !== false,
       });
     }
     return tracks;
@@ -137,6 +144,8 @@ export interface EmbedTrack {
   releaseYear: number | null;
   albumArt: string;
   previewUrl: string | null;
+  /** False when Spotify can't play the track in the server's country (see EmbedPlaylistTrack) */
+  playable: boolean;
 }
 
 export function extractEmbedTrack(html: string): EmbedTrack | null {
@@ -151,6 +160,7 @@ export function extractEmbedTrack(html: string): EmbedTrack | null {
         artists?: Array<{ name?: string }>;
         releaseDate?: { isoString?: string };
         audioPreview?: { url?: string };
+        isPlayable?: boolean;
         visualIdentity?: { image?: Array<{ url?: string; maxWidth?: number }> };
       } } } } };
     };
@@ -169,6 +179,7 @@ export function extractEmbedTrack(html: string): EmbedTrack | null {
       releaseYear: Number.isNaN(year) ? null : year,
       albumArt: images[0]?.url ?? '',
       previewUrl: typeof preview === 'string' && PREVIEW_MP3.test(preview) ? preview : null,
+      playable: entity.isPlayable !== false,
     };
   } catch {
     return null;
