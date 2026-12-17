@@ -364,6 +364,8 @@ export interface ClientToServerEvents {
 
   /** TV screen's in-browser Spotify player is ready — becomes the room's device unless another was picked */
   'audio:tv-ready': (data: { deviceId: string; deviceName: string }) => void;
+  /** Diagnostics from the browser (playback problems, TV player, reconnects) for the server log */
+  'debug:log': (data: { area: string; message: string }) => void;
 
   /** A player links their remembered Spotify login (from audio:login-saved) to the room */
   'audio:restore-login': (data: { link: string }) => void;

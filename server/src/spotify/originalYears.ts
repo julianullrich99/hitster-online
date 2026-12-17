@@ -178,6 +178,8 @@ export class OriginalYears {
       fmt: 'json',
       limit: '50',
     });
+    const started = Date.now();
+    const what = `"${title}" – ${artist}`;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       const wait = this.lastRequestAt + MIN_INTERVAL_MS - Date.now();
       if (wait > 0) await this.sleep(wait);
@@ -188,16 +190,26 @@ export class OriginalYears {
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
         if (res.status === 503 || res.status === 429) {
+          console.warn(`[MusicBrainz] ${what}: throttled (${res.status}), attempt ${attempt}/${MAX_ATTEMPTS}`);
           await this.sleep(THROTTLE_BACKOFF_MS * 2 ** (attempt - 1));
           continue;
         }
-        if (!res.ok) return undefined;
-        return earliestYear((await res.json()) as RecordingSearch, job.title, job.artist);
-      } catch {
+        if (!res.ok) {
+          console.warn(`[MusicBrainz] ${what}: HTTP ${res.status} — no year`);
+          return undefined;
+        }
+        const body = (await res.json()) as RecordingSearch;
+        const year = earliestYear(body, job.title, job.artist);
+        console.log(
+          `[MusicBrainz] ${what}: ${year ?? 'no match'} (${body.recordings?.length ?? 0} recordings, ${Date.now() - started}ms${job.urgent ? ', urgent' : ''})`,
+        );
+        return year;
+      } catch (err) {
+        console.warn(`[MusicBrainz] ${what}: ${err instanceof Error ? err.message : err} — no year`);
         return undefined;
       }
     }
-    console.warn('[MusicBrainz] throttled — skipping a year lookup');
+    console.warn(`[MusicBrainz] ${what}: still throttled after ${MAX_ATTEMPTS} attempts — will retry later`);
     return undefined;
   }
 }

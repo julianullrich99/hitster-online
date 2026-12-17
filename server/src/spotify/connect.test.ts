@@ -43,6 +43,12 @@ async function linked(routes: Record<string, Array<{ status: number; body?: unkn
   return { connect, calls: f.calls };
 }
 
+beforeEach(() => {
+  jest.spyOn(console, 'log').mockImplementation(() => {});
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
 describe('SpotifyConnect', () => {
   it('login state is single-use', () => {
     const connect = new SpotifyConnect('id', 'secret', fakeFetch({}).fn);

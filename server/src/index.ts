@@ -79,6 +79,33 @@ const originalYears = createOriginalYears();
 const STARTING_YEARS_DEADLINE_MS = 8000;
 // roomCode → round number whose deck years are being corrected (one loop per room)
 const yearCorrections = new Map<string, number>();
+
+// ── Logging ─────────────────────────────────────────────────────────────────
+// One line per game/audio event, "[ROOM] area: message" — grep a room code to follow a game.
+
+function rlog(roomCode: string, area: string, msg: string): void {
+  console.log(`[${roomCode}] ${area}: ${msg}`);
+}
+
+function rwarn(roomCode: string, area: string, msg: string): void {
+  console.warn(`[${roomCode}] ${area}: ⚠ ${msg}`);
+}
+
+/** Player or team name for logs */
+function nameOf(roomCode: string, id: string | undefined): string {
+  if (!id) return '?';
+  const room = store.get(roomCode);
+  return room?.players[id]?.displayName ?? room?.teams?.[id]?.name ?? id.slice(0, 8);
+}
+
+/** "Title" – Artist (year, trackId) */
+function songOf(card: Pick<Card, 'title' | 'artist' | 'releaseYear' | 'trackId'>): string {
+  return `"${card.title}" – ${card.artist} (${card.releaseYear}, ${card.trackId})`;
+}
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 const spotifyConnect = new SpotifyConnect(
   process.env.SPOTIFY_CLIENT_ID ?? '',
   process.env.SPOTIFY_CLIENT_SECRET ?? '',
@@ -251,6 +278,7 @@ app.get('/api/spotify/connect/callback', async (req, res) => {
     }
     const updated = engine.setSpotifyAccount(room, saved.accountName, login.sessionId);
     store.set(updated);
+    rlog(room.code, 'audio', `${nameOf(room.code, login.sessionId)} linked Spotify ${saved.accountName} (login)`);
     io.to(room.code).emit('room:updated', updated);
     connectResultPage(res, 200, lang, 'connected', { name: saved.accountName, saved });
   } catch (err) {
@@ -303,7 +331,7 @@ function clearPlaceTurnTimer(roomCode: string): void {
 
 function purgeRoomRuntime(roomCode: string): void {
   const room = store.get(roomCode);
-  if (room) pauseSpeaker(room);
+  if (room) pauseSpeaker(room, 'room closed');
   spotifyConnect.unlink(roomCode);
   turnSpeakers.delete(roomCode);
   speakerSeq.delete(roomCode);
@@ -360,6 +388,7 @@ function autoSkipActiveTurn(
   pendingCards.delete(roomCode);
   pendingChallenges.delete(roomCode);
 
+  rlog(roomCode, 'turn', `${nameOf(roomCode, playerId)} skipped (${reason === 'timeout' ? 'time up' : 'offline'})${card ? `, card was ${songOf(card)}` : ''}`);
   // Only turns missed while offline count towards removal — a slow player keeps their seat
   const logged = gameLog.logAutoSkip(cur, playerId, reason);
   const withMissed = reason === 'disconnect' ? engine.incrementMissedTurns(logged, playerId) : logged;
@@ -446,7 +475,7 @@ async function resolveTurnStreamUrl(card: {
   try {
     return await fetchEmbedPreviewUrl(card.trackId);
   } catch (err) {
-    console.warn(`[Spotify] embed preview failed for ${card.trackId}:`, err);
+    console.warn(`[Spotify] embed preview failed for ${card.trackId}: ${errText(err)}`);
     return null;
   }
 }
@@ -458,11 +487,14 @@ function bumpSpeakerSeq(roomCode: string): number {
 }
 
 /** Stop the full song on the room's Spotify device, if one is playing. */
-function pauseSpeaker(room: Room): void {
+function pauseSpeaker(room: Room, reason = 'stop'): void {
   bumpSpeakerSeq(room.code);
   turnSpeakers.delete(room.code);
   const deviceId = room.audio.spotify?.deviceId;
-  if (deviceId) void spotifyConnect.pause(room.code, deviceId);
+  if (deviceId) {
+    rlog(room.code, 'spotify', `pause on ${room.audio.spotify?.deviceName ?? deviceId} (${reason})`);
+    void spotifyConnect.pause(room.code, deviceId);
+  }
 }
 
 /** Same song as the card: title (without version suffixes) and one of the artists match. */
@@ -489,14 +521,17 @@ async function playOnSpeaker(roomCode: string, card: Card): Promise<{ deviceName
   turnSpeakers.delete(roomCode);
   const room = store.get(roomCode);
   const speaker = room ? engine.spotifySpeaker(room) : null;
-  if (!room || !speaker) return null;
+  if (!room || !speaker) {
+    if (room?.audio.mode === 'spotify') rwarn(roomCode, 'spotify', 'full songs on, but no device picked — previews');
+    return null;
+  }
+  const started = Date.now();
+  rlog(roomCode, 'spotify', `play ${songOf(card)} on ${speaker.deviceName} …`);
   try {
     await spotifyConnect.play(roomCode, speaker.deviceId, card.trackId);
+    rlog(roomCode, 'spotify', `play accepted after ${Date.now() - started}ms`);
   } catch (err) {
-    console.warn(
-      `[Spotify Connect] play failed in ${roomCode} (track ${card.trackId} on ${speaker.deviceName}):`,
-      err instanceof Error ? err.message : err,
-    );
+    rwarn(roomCode, 'spotify', `play FAILED after ${Date.now() - started}ms on ${speaker.deviceName}: ${errText(err)} — previews this turn`);
     if (speakerSeq.get(roomCode) === seq) {
       logSpotifyFallback(roomCode, speaker.deviceName);
       // Don't let the previous song keep playing next to the previews
@@ -504,7 +539,10 @@ async function playOnSpeaker(roomCode: string, card: Card): Promise<{ deviceName
     }
     return null;
   }
-  if (speakerSeq.get(roomCode) !== seq) return null;
+  if (speakerSeq.get(roomCode) !== seq) {
+    rlog(roomCode, 'spotify', 'play superseded by a newer audio change');
+    return null;
+  }
   const result = { deviceName: speaker.deviceName };
   turnSpeakers.set(roomCode, result);
   void verifySpeaker(roomCode, card, speaker.deviceName, seq);
@@ -522,14 +560,14 @@ async function verifySpeaker(roomCode: string, card: Card, deviceName: string, s
   const superseded = () => speakerSeq.get(roomCode) !== seq || pendingCards.get(roomCode) !== card;
   let seen = 'nothing';
   let songLoaded = false;
-  for (const delay of SPEAKER_CHECK_DELAYS_MS) {
+  for (const [i, delay] of SPEAKER_CHECK_DELAYS_MS.entries()) {
     await new Promise(r => setTimeout(r, delay));
     if (superseded()) return;
     let now: Awaited<ReturnType<typeof spotifyConnect.nowPlaying>>;
     try {
       now = await spotifyConnect.nowPlaying(roomCode);
     } catch (err) {
-      console.warn(`[Spotify Connect] playback check failed in ${roomCode}:`, err instanceof Error ? err.message : err);
+      rwarn(roomCode, 'spotify', `check ${i + 1}: could not read playback (${errText(err)}) — leaving it`);
       return;
     }
     if (superseded()) return;
@@ -539,16 +577,23 @@ async function verifySpeaker(roomCode: string, card: Card, deviceName: string, s
       now.trackId === card.trackId ||
       now.linkedFromId === card.trackId ||
       (now.title !== null && isSameSong(now.title, now.artists, card));
+    const reported = now.trackId
+      ? `"${now.title}" – ${now.artists.join(', ')} (${now.trackId}${now.linkedFromId ? `, from ${now.linkedFromId}` : ''})`
+      : 'no track';
+    const verdict = isTurnSong && now.isPlaying ? 'OK' : isTurnSong ? 'right song, NOT playing' : 'OTHER song';
+    rlog(
+      roomCode,
+      'spotify',
+      `check ${i + 1}/${SPEAKER_CHECK_DELAYS_MS.length}: device ${now.deviceId ?? '?'} reports ${reported} ${now.isPlaying ? 'playing' : 'paused'} → ${verdict}`,
+    );
     if (isTurnSong && now.isPlaying) return;
     songLoaded = isTurnSong;
-    seen = `${now.trackId ?? 'no track'}${now.isPlaying ? ' playing' : ' paused'}`;
+    seen = `${reported}${now.isPlaying ? ' playing' : ' paused'}`;
   }
   // Another track or none: this song can't play (e.g. not available in the country) — draw
   // a new one. The song loaded but paused: the device is the problem — a new song won't help.
   if (!songLoaded && replaceSong(roomCode)) {
-    console.warn(
-      `[Spotify Connect] track ${card.trackId} did not play on ${deviceName} in ${roomCode} (Spotify reports ${seen}) — new song`,
-    );
+    rwarn(roomCode, 'spotify', `${songOf(card)} did not play on ${deviceName} (Spotify reports ${seen}) — drawing a new song`);
     const latest = store.get(roomCode);
     if (latest) {
       const withLog = gameLog.logSpotifySongReplaced(latest, deviceName);
@@ -557,13 +602,11 @@ async function verifySpeaker(roomCode: string, card: Card, deviceName: string, s
     }
     return;
   }
-  console.warn(
-    `[Spotify Connect] track ${card.trackId} did not play on ${deviceName} in ${roomCode} (Spotify reports ${seen}) — previews this turn`,
-  );
+  rwarn(roomCode, 'spotify', `${songOf(card)} did not play on ${deviceName} (Spotify reports ${seen}) — previews this turn`);
   const room = store.get(roomCode);
   if (!room) return;
   logSpotifyFallback(roomCode, deviceName);
-  pauseSpeaker(room);
+  pauseSpeaker(room, 'song did not play');
   void broadcastTurnAudio(roomCode);
 }
 
@@ -576,7 +619,10 @@ function replaceSong(roomCode: string): boolean {
   const room = store.get(roomCode);
   const turn = room?.activeRound?.currentTurn;
   if (!room || room.status !== 'round_active' || turn?.phase !== 'place') return false;
-  if ((songReplacements.get(roomCode) ?? 0) >= MAX_SONG_REPLACEMENTS) return false;
+  if ((songReplacements.get(roomCode) ?? 0) >= MAX_SONG_REPLACEMENTS) {
+    rlog(roomCode, 'spotify', `already replaced ${MAX_SONG_REPLACEMENTS} songs this turn — no new song`);
+    return false;
+  }
   if ((liveDecks.get(roomCode)?.length ?? 0) === 0) return false;
   clearPlaceTurnTimer(roomCode);
   pendingCards.delete(roomCode);
@@ -663,6 +709,11 @@ async function broadcastTurnAudio(roomCode: string): Promise<void> {
   if (latest.activeRound.currentTurn.phase === 'flip') return;
   if ((turnSpeakers.get(roomCode) ?? null) !== speaker) return; // changed again meanwhile; that call re-sends
 
+  rlog(
+    roomCode,
+    'audio',
+    `re-sent the turn to everyone: ${speaker ? `full song on ${speaker.deviceName}` : `preview ${streamUrl ? 'mp3' : 'UNAVAILABLE (no mp3)'}`}`,
+  );
   io.to(roomCode).emit(
     'turn:started',
     buildTurnStartedPayload(
@@ -701,21 +752,23 @@ async function retuneTurnAudio(
   await broadcastTurnAudio(roomCode);
 }
 
-function logYearCorrection(card: Card, year: number): void {
-  console.log(`[Years] "${card.title}" (${card.artist}): ${card.releaseYear} → ${year}`);
+function logYearCorrection(roomCode: string, card: Card, year: number): void {
+  rlog(roomCode, 'years', `"${card.title}" – ${card.artist}: ${card.releaseYear} → ${year} (MusicBrainz)`);
 }
 
 /** Starting cards are face up right away: fix their years before dealing (with a deadline). */
-async function correctStartingCards(cards: Card[], count: number): Promise<Card[]> {
+async function correctStartingCards(roomCode: string, cards: Card[], count: number): Promise<Card[]> {
   const head = cards.slice(0, count);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<void>(r => { timer = setTimeout(r, STARTING_YEARS_DEADLINE_MS); });
   await Promise.race([Promise.all(head.map(c => originalYears.lookup(c, true))), deadline]);
   clearTimeout(timer);
+  const unknown = head.filter(c => originalYears.known(c) === undefined).length;
+  if (unknown) rlog(roomCode, 'years', `${unknown} of ${head.length} starting cards not checked in time (MusicBrainz slow) — Spotify year`);
   const fixed = head.map(c => {
     const year = originalYears.known(c);
     if (year === undefined || year === null || year >= c.releaseYear) return c;
-    logYearCorrection(c, year);
+    logYearCorrection(roomCode, c, year);
     return OriginalYears.corrected(c, year);
   });
   return [...fixed, ...cards.slice(count)];
@@ -750,7 +803,10 @@ async function correctDeckYears(roomCode: string): Promise<void> {
         pending && !checked.has(pending) && hidden(pending)
           ? pending
           : (liveDecks.get(roomCode) ?? []).find(c => !checked.has(c)) ?? retry.shift();
-      if (!target) return;
+      if (!target) {
+        rlog(roomCode, 'years', `deck checked (${checked.size} cards)`);
+        return;
+      }
       checked.add(target);
       if (!hidden(target)) continue;
       const year = await originalYears.lookup(target, true);
@@ -760,7 +816,7 @@ async function correctDeckYears(roomCode: string): Promise<void> {
         continue;
       }
       if (year === null || year === undefined || year >= target.releaseYear || !stillThisRound() || !hidden(target)) continue;
-      logYearCorrection(target, year);
+      logYearCorrection(roomCode, target, year);
       target.releaseYear = year;
     }
   } finally {
@@ -776,7 +832,10 @@ async function startTurn(roomCode: string): Promise<void> {
   if (!room?.activeRound) return;
 
   const deck = liveDecks.get(roomCode) ?? [];
-  if (deck.length === 0) return;
+  if (deck.length === 0) {
+    rwarn(roomCode, 'turn', 'deck is empty — no turn started');
+    return;
+  }
 
   const activeId = room.activeRound.turnOrder[room.activeRound.turnIndex];
 
@@ -791,6 +850,7 @@ async function startTurn(roomCode: string): Promise<void> {
     };
     const advanced = engine.advanceTurn(withoutSkip);
     store.set(advanced);
+    rlog(roomCode, 'turn', `${nameOf(roomCode, activeId)} sits out (bought last turn)`);
     io.to(roomCode).emit('turn:auto-skipped', { playerId: activeId, reason: 'buy' });
     io.to(roomCode).emit('room:updated', advanced);
     await startTurn(roomCode);
@@ -799,6 +859,7 @@ async function startTurn(roomCode: string): Promise<void> {
 
   // If the player (or every member of the team) on turn is offline, wait for them or skip
   if (!engine.isEntityConnected(room, activeId)) {
+    rlog(roomCode, 'turn', `${nameOf(roomCode, activeId)} is offline — waiting ${TURN_TIMEOUT_MS / 1000}s before skipping`);
     waitingTurns.set(roomCode, activeId);
     scheduleDisconnectSkip(roomCode, activeId);
     return;
@@ -834,6 +895,14 @@ async function startTurn(roomCode: string): Promise<void> {
 
   const turnEndsAt = turnEndsAtFor(updatedRoom);
   turnDeadlines.set(roomCode, turnEndsAt);
+  const replaced = songReplacements.get(roomCode) ?? 0;
+  rlog(
+    roomCode,
+    'turn',
+    `${nameOf(roomCode, activeId)}${replaced ? ` (new song #${replaced})` : ''}: ${songOf(card)} | ` +
+      `audio: ${speaker ? `full song on ${speaker.deviceName}` : `preview ${streamUrl ? 'mp3' : 'UNAVAILABLE (no mp3)'}`} | ` +
+      `deck ${remaining.length} left${turnEndsAt ? ` | ${Math.round((turnEndsAt - Date.now()) / 1000)}s` : ''}`,
+  );
   schedulePlaceTurnTimeout(roomCode, activeId, placeTimeoutMs(updatedRoom));
 
   io.to(roomCode).emit(
@@ -875,6 +944,14 @@ function resolveAndAdvance(roomCode: string): void {
     outcome: (correct ? 'lost_token' : 'stole_card') as 'stole_card' | 'lost_token',
   }));
 
+  rlog(
+    roomCode,
+    'flip',
+    `${nameOf(roomCode, activePlayerId)} placed ${songOf(card)} at position ${placedPosition} → ${correct ? 'RIGHT' : 'WRONG'}` +
+      (challengeResults.length
+        ? ` | challenges: ${challengeResults.map(c => `${nameOf(roomCode, c.challengerId)} ${c.outcome === 'stole_card' ? 'steals it' : 'loses a coin'}`).join(', ')}`
+        : ''),
+  );
   const flippedWithLog = gameLog.logFlipResolution(
     flippedRoom,
     activePlayerId,
@@ -908,7 +985,8 @@ function resolveAndAdvance(roomCode: string): void {
       roundHistory: [...flippedWithLog.roundHistory, summary],
     };
     store.set(finalRoom);
-    pauseSpeaker(finalRoom);
+    pauseSpeaker(finalRoom, 'round over');
+    rlog(roomCode, 'round', `ended — winner ${winnerId ? nameOf(roomCode, winnerId) : 'none (deck empty?)'}`);
     io.to(roomCode).emit('room:updated', finalRoom);
     io.to(roomCode).emit('round:ended', { winnerId: winnerId ?? null, summary });
     return;
@@ -1154,8 +1232,13 @@ io.on('connection', (socket) => {
       if (fetchedCards.length < Object.keys(room.players).length + 5) {
         socket.emit('error', 'Not enough tracks available to start'); return;
       }
+      rlog(
+        session.roomCode,
+        'round',
+        `start: mode ${config.mode}, ${cardsToWin} to win, ${turnSeconds ?? '∞'}s/turn, deck "${data.playlistLabel ?? 'random'}" → ${fetchedCards.length} cards, audio ${room.audio.mode}${room.audio.spotify ? ` (${room.audio.spotify.accountName} on ${room.audio.spotify.deviceName ?? 'no device'})` : ''}`,
+      );
       // One starting card per player (or per team — fewer)
-      const cards = await correctStartingCards(fetchedCards, Object.keys(room.players).length);
+      const cards = await correctStartingCards(session.roomCode, fetchedCards, Object.keys(room.players).length);
 
       // The room may have changed while we waited for Spotify / MusicBrainz
       const latestRoom = store.get(session.roomCode);
@@ -1215,6 +1298,7 @@ io.on('connection', (socket) => {
       const placedRoom = engine.applyPlacement(room, sessionId, data.position, CHALLENGE_WINDOW_MS);
       const placedWithLog = gameLog.logPlacement(placedRoom, sessionId);
       store.set(placedWithLog);
+      rlog(session.roomCode, 'turn', `${nameOf(session.roomCode, sessionId)} placed at position ${data.position}`);
 
       io.to(session.roomCode).emit('turn:placed', {
         position: data.position,
@@ -1286,6 +1370,7 @@ io.on('connection', (socket) => {
       clearChallengeTimer(session.roomCode);
       const skippedRoom = engine.applySkip(room, sessionId);
       const skippedWithLog = gameLog.logSkip(skippedRoom, sessionId);
+      rlog(session.roomCode, 'turn', `${nameOf(session.roomCode, sessionId)} spent a coin to skip ${pendingCards.get(session.roomCode) ? songOf(pendingCards.get(session.roomCode)!) : ''}`);
       pendingCards.delete(session.roomCode);
       store.set(skippedWithLog);
       io.to(session.roomCode).emit('room:updated', skippedWithLog);
@@ -1358,6 +1443,7 @@ io.on('connection', (socket) => {
 
     try {
       const bought = engine.applyBuy(room, sessionId, card);
+      rlog(session.roomCode, 'turn', `${nameOf(session.roomCode, sessionId)} bought ${songOf(card)}`);
       const updatedRoom = gameLog.logBuy(bought, room.activeRound.currentTurn?.activeId ?? sessionId);
       store.set(updatedRoom);
       pendingChallenges.set(session.roomCode, []);
@@ -1459,7 +1545,8 @@ io.on('connection', (socket) => {
       const updated = engine.setAudioMode(room, data.mode === 'spotify' ? 'spotify' : 'previews');
       if (updated.audio.mode === room.audio.mode) return;
       const before = turnSpeakers.get(room.code) ?? null;
-      if (updated.audio.mode === 'previews') pauseSpeaker(updated);
+      rlog(room.code, 'audio', `${nameOf(room.code, sessionId)} switched to ${updated.audio.mode === 'spotify' ? 'full songs' : 'previews'}`);
+      if (updated.audio.mode === 'previews') pauseSpeaker(updated, 'switched to previews');
       store.set(updated);
       io.to(room.code).emit('room:updated', updated);
       // Takes effect on the turn that's playing, not only the next one
@@ -1473,7 +1560,9 @@ io.on('connection', (socket) => {
     const room = ownedRoom();
     if (!room) return;
     try {
-      socket.emit('audio:devices', { devices: await spotifyConnect.listDevices(room.code) });
+      const devices = await spotifyConnect.listDevices(room.code);
+      rlog(room.code, 'audio', `devices: ${devices.map(d => `${d.name} (${d.type}${d.isActive ? ', active' : ''})`).join(', ') || 'none'}`);
+      socket.emit('audio:devices', { devices });
     } catch (err) {
       socket.emit('error', err instanceof Error ? err.message : 'Could not load Spotify devices');
     }
@@ -1484,11 +1573,15 @@ io.on('connection', (socket) => {
     if (!room) return;
     try {
       const device = (await spotifyConnect.listDevices(room.code)).find(d => d.id === data.deviceId);
-      if (!device) { socket.emit('error', 'That Spotify device is not available — open Spotify on it and refresh'); return; }
+      if (!device) {
+        rwarn(room.code, 'audio', `picked device ${String(data.deviceId).slice(0, 8)} is not in the device list`);
+        socket.emit('error', 'That Spotify device is not available — open Spotify on it and refresh'); return;
+      }
       const latest = store.get(room.code);
       if (!latest) return;
       const updated = engine.setSpotifyDevice(latest, device.id, device.name);
       store.set(updated);
+      rlog(room.code, 'audio', `${nameOf(room.code, sessionId)} picked device ${device.name} (${device.type}, ${device.id.slice(0, 8)})`);
       io.to(room.code).emit('room:updated', updated);
       // Move the song that's playing to the new device
       if (latest.audio.spotify?.deviceId !== device.id && updated.audio.mode === 'spotify') {
@@ -1506,8 +1599,10 @@ io.on('connection', (socket) => {
     if (!roomCode || !spotifyConnect.isLinked(roomCode)) { ack({ ok: false, reason: 'not_linked' }); return; }
     try {
       const token = await spotifyConnect.playerToken(roomCode);
+      rlog(roomCode, 'tv', 'player token handed to the TV');
       ack({ ok: true, ...token });
     } catch (err) {
+      rwarn(roomCode, 'tv', `player token failed: ${errText(err)}`);
       const missing = err instanceof SpotifyConnectError && err.code === 'missing_scope';
       ack({ ok: false, reason: missing ? 'missing_scope' : 'failed' });
     }
@@ -1519,6 +1614,7 @@ io.on('connection', (socket) => {
     if (!room || !room.audio.spotify || typeof data?.deviceId !== 'string') return;
     const previousTv = tvDevices.get(room.code);
     tvDevices.set(room.code, data.deviceId);
+    rlog(room.code, 'tv', `TV player ready as Spotify device ${String(data.deviceId).slice(0, 8)} (room device: ${room.audio.spotify.deviceName ?? 'none'})`);
     // Take over when nothing is picked yet, or the TV reloaded (its old device is gone)
     const current = room.audio.spotify.deviceId;
     if (current !== null && current !== previousTv) return;
@@ -1547,19 +1643,36 @@ io.on('connection', (socket) => {
       const updated = engine.setSpotifyAccount(latest, saved.accountName, sessionId);
       store.set(updated);
       io.to(room.code).emit('room:updated', updated);
+      rlog(room.code, 'audio', `${nameOf(room.code, sessionId)} linked Spotify ${saved.accountName} (saved login)`);
       socket.emit('audio:login-saved', saved);
     } catch (err) {
-      console.warn('[Spotify Connect] restore failed:', err instanceof Error ? err.message : err);
+      rwarn(room.code, 'audio', `saved Spotify login of ${nameOf(room.code, sessionId)} failed: ${errText(err)}`);
       socket.emit('audio:login-expired');
       socket.emit('error', 'Your saved Spotify login expired — connect Spotify again');
     }
+  });
+
+  // Diagnostics from the browser (rate-limited, shortened)
+  let clientLogTimes: number[] = [];
+  socket.on('debug:log', (data) => {
+    const now = Date.now();
+    clientLogTimes = clientLogTimes.filter(t => now - t < 60_000);
+    if (clientLogTimes.length >= 60) return;
+    clientLogTimes.push(now);
+    const session = socketSession.get(socket.id);
+    const roomCode = session?.roomCode ?? observerSockets.get(socket.id) ?? '----';
+    const who = session ? nameOf(roomCode, session.sessionId) : observerSockets.has(socket.id) ? 'TV' : 'lobby';
+    const area = String(data?.area ?? '').replace(/[^\w-]/g, '').slice(0, 20) || 'client';
+    const message = String(data?.message ?? '').replace(/[\r\n]+/g, ' ').slice(0, 400);
+    console.log(`[${roomCode}] client ${who} ${area}: ${message}`);
   });
 
   socket.on('audio:unlink', () => {
     const room = ownedRoom();
     if (!room) return;
     const hadSpeaker = turnSpeakers.has(room.code);
-    pauseSpeaker(room);
+    rlog(room.code, 'audio', `${nameOf(room.code, sessionId)} disconnected Spotify`);
+    pauseSpeaker(room, 'Spotify disconnected');
     spotifyConnect.unlink(room.code);
     const updated = engine.setSpotifyAccount(room, null);
     store.set(updated);

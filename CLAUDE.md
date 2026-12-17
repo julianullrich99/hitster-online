@@ -146,6 +146,11 @@ Each client schedules playback `playAt - serverNow` ms after receipt (never comp
 
 ---
 
+### 8. Logging
+The server logs every game/audio step as `[ROOM] area: message` (areas: `round`, `turn`, `flip`, `audio`, `spotify`, `spotify-api`, `tv`, `years`), plus `[MusicBrainz] …`. Browsers send playback problems via `debug:log` (`clientLog()` in `client/src/socket/client.ts`), logged as `[ROOM] client <name> <area>: …`. `docker compose logs | grep '\[ROOM\]'` follows one game. Keep adding a line when you add a game or audio step.
+
+---
+
 ## Game mechanics cheat sheet
 
 | Mechanic | Rule |

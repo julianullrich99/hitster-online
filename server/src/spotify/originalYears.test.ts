@@ -25,6 +25,12 @@ function fakeMusicBrainz(answers: Record<string, Array<{ status: number; body?: 
 
 const noSleep = async () => {};
 
+beforeEach(() => {
+  jest.spyOn(console, 'log').mockImplementation(() => {});
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
 describe('earliestYear', () => {
   it('takes the earliest first release of the same song by the same artist', () => {
     const body = {

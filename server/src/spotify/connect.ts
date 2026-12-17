@@ -119,6 +119,18 @@ export class SpotifyConnectError extends Error {
 
 type FetchFn = typeof fetch;
 
+/** Spotify's error message from a failed response, for the logs (reads a clone of the body) */
+async function errorReason(res: Response): Promise<string> {
+  try {
+    const body = (await res.clone().json()) as { error?: { message?: string; reason?: string } | string };
+    const e = body.error;
+    if (typeof e === 'string') return `"${e}"`;
+    return e ? `"${[e.message, e.reason].filter(Boolean).join(' / ')}"` : '';
+  } catch {
+    return '';
+  }
+}
+
 export class SpotifyConnect {
   private readonly pendingLogins = new Map<string, PendingLogin>();
   private readonly links = new Map<string, Link>();
@@ -324,15 +336,28 @@ export class SpotifyConnect {
 
   private async api(roomCode: string, method: string, path: string, body?: string): Promise<Response> {
     const accessToken = await this.accessToken(roomCode);
-    return this.fetchFn(`${API_BASE}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
-      },
-      body,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const started = Date.now();
+    const label = `${method} ${path.replace(/device_id=([^&]{8})[^&]*/, 'device_id=$1…')}`;
+    try {
+      const res = await this.fetchFn(`${API_BASE}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const note = res.ok ? '' : ` ${await errorReason(res)}`;
+      console.log(`[${roomCode}] spotify-api: ${label} → ${res.status} (${Date.now() - started}ms)${note}`);
+      return res;
+    } catch (err) {
+      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      console.warn(
+        `[${roomCode}] spotify-api: ⚠ ${label} → ${timedOut ? `TIMEOUT after ${REQUEST_TIMEOUT_MS}ms` : `network error: ${err instanceof Error ? err.message : err}`}`,
+      );
+      throw err;
+    }
   }
 
   private async accessToken(roomCode: string): Promise<string> {
@@ -340,6 +365,7 @@ export class SpotifyConnect {
     if (!link) throw new SpotifyConnectError('No Spotify account linked');
     if (Date.now() < link.expiresAt - REFRESH_MARGIN_MS) return link.accessToken;
 
+    console.log(`[${roomCode}] spotify-api: refreshing the access token`);
     const token = await this.requestToken({ grant_type: 'refresh_token', refresh_token: link.refreshToken });
     const refreshed: Link = {
       accessToken: token.access_token,

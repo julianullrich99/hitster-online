@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   socket,
+  flushClientLogs,
   createGameSocket,
   getPrimarySessionId,
   saveDisplayName,
@@ -174,6 +175,7 @@ export function useGame(): GameState {
     });
 
     socket.on('room:observing', ({ room: r, roomCode }) => {
+      flushClientLogs();
       roomCodeRef.current = roomCode;
       observerRef.current = true;
       setIsObserver(true);
@@ -194,6 +196,7 @@ export function useGame(): GameState {
 
     socket.on('room:created', ({ room: r, roomCode, sessionId: id }) => {
       adoptIdentity(id, roomCode);
+      flushClientLogs();
       setRoom(r);
       setRoundEnded(null);
       setLastFlip(null);
@@ -202,6 +205,7 @@ export function useGame(): GameState {
 
     socket.on('room:joined', ({ room: r, roomCode, sessionId: id }) => {
       adoptIdentity(id, roomCode);
+      flushClientLogs();
       setRoom(r);
       setRoundEnded(null);
       setLastFlip(null);

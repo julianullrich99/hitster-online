@@ -16,6 +16,7 @@ import { TimelineView } from './TimelineView';
 import { renderGameLog } from '../game/gameLog';
 import { fetchEmbedPreviewStream, turnPlayableStream } from '../spotify';
 import { gameAudio, isDeviceMuted, setDeviceMuted } from '../audio/gameAudio';
+import { clientLog } from '../socket/client';
 import { useT, withNodes, type MessageKey, type TFunction } from '../i18n';
 import { translateError } from '../i18n/errors';
 import { LanguageSwitcher } from '../i18n/LanguageSwitcher';
@@ -185,7 +186,11 @@ export function MuteToggle() {
       aria-label={muted ? t('mute.offLabel') : t('mute.onLabel')}
       title={muted ? t('mute.offTitle') : t('mute.onTitle')}
       data-testid="mute-toggle"
-      onClick={() => { setDeviceMuted(!muted); setMuted(!muted); }}
+      onClick={() => {
+        clientLog('audio', `device sound ${muted ? 'on' : 'off'}`);
+        setDeviceMuted(!muted);
+        setMuted(!muted);
+      }}
     >
       {muted ? '🔇' : '🔊'}
     </button>
@@ -529,6 +534,21 @@ export function AudioPlayer({
       setPlaybackStatus('idle');
     };
   }, [previewUrl, streamUrl, playAt, currentCard?.trackId, speaker?.deviceName]);
+
+  // Diagnostics for the server log: when the preview really started, and every playback problem
+  useEffect(() => {
+    const track = currentCard?.trackId;
+    if (!track) return;
+    const muted = isDeviceMuted() ? ' (this device is muted)' : '';
+    if (playbackStatus === 'playing' && playAt) {
+      clientLog('audio', `preview ${track} playing, ${Date.now() - playAt}ms after the planned start${muted}`);
+    } else if (playbackStatus === 'blocked') {
+      clientLog('audio', `preview ${track} BLOCKED by the browser (autoplay) — waiting for a tap`);
+    } else if (playbackStatus === 'unavailable') {
+      const mediaError = gameAudio?.error ? `media error ${gameAudio.error.code}` : 'no preview mp3';
+      clientLog('audio', `preview ${track} UNAVAILABLE (${mediaError})`);
+    }
+  }, [playbackStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const statusMessage = (() => {
     if (playbackStatus === 'speaker' && speaker) return t('audio.playingOn', { device: speaker.deviceName });

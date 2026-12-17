@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Room } from '../../../shared/types';
-import { socket } from '../socket/client';
+import { clientLog, socket } from '../socket/client';
 import { isDeviceMuted, onDeviceMutedChange } from './gameAudio';
 
 /*
@@ -16,6 +16,11 @@ const SDK_URL = 'https://sdk.scdn.co/spotify-player.js';
 // ── Minimal typings of the Web Playback SDK (only what we use) ──
 interface SdkError { message: string }
 interface SdkReady { device_id: string }
+interface SdkState {
+  paused: boolean;
+  position: number;
+  track_window?: { current_track?: { id?: string | null; name?: string; artists?: Array<{ name?: string }> } | null };
+}
 interface SpotifySdkPlayer {
   connect(): Promise<boolean>;
   disconnect(): void;
@@ -26,6 +31,8 @@ interface SpotifySdkPlayer {
     event: 'initialization_error' | 'authentication_error' | 'account_error' | 'playback_error',
     cb: (err: SdkError) => void,
   ): boolean;
+  addListener(event: 'player_state_changed', cb: (state: SdkState | null) => void): boolean;
+  addListener(event: 'autoplay_failed', cb: () => void): boolean;
 }
 interface SpotifySdk {
   Player: new (options: {
@@ -81,7 +88,13 @@ export function useSpotifyTvPlayer(room: Room): { status: TvPlayerStatus; activa
     let cancelled = false;
     setStatus('starting');
 
-    const fail = (s: TvPlayerStatus) => { if (!cancelled) setStatus(s); };
+    const fail = (s: TvPlayerStatus) => {
+      if (cancelled) return;
+      clientLog('tv', `player status: ${s}`);
+      setStatus(s);
+    };
+    clientLog('tv', 'starting the Spotify player');
+    let lastState = '';
 
     loadSdk()
       .then(sdk => {
@@ -92,24 +105,47 @@ export function useSpotifyTvPlayer(room: Room): { status: TvPlayerStatus; activa
           getOAuthToken: cb => {
             socket.emit('audio:player-token', res => {
               if (res.ok) cb(res.accessToken);
-              else fail(res.reason === 'missing_scope' ? 'reconnect' : 'failed');
+              else {
+                clientLog('tv', `no player token: ${res.reason}`);
+                fail(res.reason === 'missing_scope' ? 'reconnect' : 'failed');
+              }
             });
           },
         });
         player.addListener('ready', ({ device_id }) => {
           if (cancelled) return;
+          clientLog('tv', `player ready (device ${device_id.slice(0, 8)})`);
           setStatus('ready');
           socket.emit('audio:tv-ready', { deviceId: device_id, deviceName: `📺 Hitster TV` });
         });
         player.addListener('not_ready', () => fail('starting'));
-        player.addListener('initialization_error', () => fail('unsupported'));
-        player.addListener('authentication_error', () => fail('reconnect'));
-        player.addListener('account_error', () => fail('not_premium'));
-        player.addListener('playback_error', err => console.warn('[Spotify TV] playback error:', err.message));
+        player.addListener('initialization_error', err => { clientLog('tv', `initialization error: ${err.message}`); fail('unsupported'); });
+        player.addListener('authentication_error', err => { clientLog('tv', `authentication error: ${err.message}`); fail('reconnect'); });
+        player.addListener('account_error', err => { clientLog('tv', `account error: ${err.message}`); fail('not_premium'); });
+        player.addListener('playback_error', err => {
+          console.warn('[Spotify TV] playback error:', err.message);
+          clientLog('tv', `PLAYBACK ERROR: ${err.message}`);
+        });
+        player.addListener('autoplay_failed', () => {
+          clientLog('tv', 'AUTOPLAY BLOCKED by the browser — click/tap the TV page once');
+        });
+        // What the TV actually plays — logged when the track or paused state changes
+        player.addListener('player_state_changed', state => {
+          const track = state?.track_window?.current_track;
+          const summary = state
+            ? `${state.paused ? 'paused' : 'playing'} "${track?.name ?? '?'}" – ${(track?.artists ?? []).map(a => a.name).join(', ')} (${track?.id ?? '?'})`
+            : 'no playback on this TV';
+          if (summary === lastState) return;
+          lastState = summary;
+          clientLog('tv', summary);
+        });
         playerRef.current = player;
         void player.connect().then(ok => { if (!ok) fail('failed'); });
       })
-      .catch(() => fail('failed'));
+      .catch(err => {
+        clientLog('tv', `Spotify SDK did not load: ${err instanceof Error ? err.message : err}`);
+        fail('failed');
+      });
 
     const offMute = onDeviceMutedChange(muted => { void playerRef.current?.setVolume(muted ? 0 : 1); });
 
