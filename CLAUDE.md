@@ -70,7 +70,7 @@ The full functional requirements, architecture, and game rules are in `docs/REQU
 | Drag & drop | @dnd-kit/core (timeline card placement) |
 | Real-time | Socket.io v4 (client + server) |
 | Backend | Node.js + TypeScript, Express |
-| External API | Spotify Web API (Client Credentials Flow) |
+| External API | Spotify Web API (Client Credentials Flow), MusicBrainz (original release years, `server/src/spotify/originalYears.ts`, ≤1 req/s) |
 | State | In-memory only — no database |
 | Hosting | Fly.io (see `docs/DEPLOY_FLY.md`; `railway.toml` optional) |
 

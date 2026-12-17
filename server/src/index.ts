@@ -40,6 +40,7 @@ import type {
   Lang,
 } from '../../shared/types';
 import { createSpotifyClient } from './spotify/client';
+import { OriginalYears, createOriginalYears } from './spotify/originalYears';
 import {
   fetchEmbedPreviewUrl,
   isSpotifyTrackPageUrl,
@@ -71,6 +72,12 @@ app.use(express.json());
 
 const store = new RoomStore();
 const spotify = createSpotifyClient();
+// Original release years (MusicBrainz) — Spotify dates songs by re-releases and compilations
+const originalYears = createOriginalYears();
+/** Round start waits at most this long for the starting cards' original years */
+const STARTING_YEARS_DEADLINE_MS = 8000;
+// roomCode → round number whose deck years are being corrected (one loop per room)
+const yearCorrections = new Map<string, number>();
 const spotifyConnect = new SpotifyConnect(
   process.env.SPOTIFY_CLIENT_ID ?? '',
   process.env.SPOTIFY_CLIENT_SECRET ?? '',
@@ -302,6 +309,7 @@ function purgeRoomRuntime(roomCode: string): void {
   turnDeadlines.delete(roomCode);
   songReplacements.delete(roomCode);
   replacingSong.delete(roomCode);
+  yearCorrections.delete(roomCode);
   tvDevices.delete(roomCode);
   clearPlaceTurnTimer(roomCode);
   clearChallengeTimer(roomCode);
@@ -679,6 +687,73 @@ async function retuneTurnAudio(
   const after = turnSpeakers.get(roomCode) ?? null;
   if (before === null && after === null) return; // previews before and after: let them play on
   await broadcastTurnAudio(roomCode);
+}
+
+function logYearCorrection(card: Card, year: number): void {
+  console.log(`[Years] "${card.title}" (${card.artist}): ${card.releaseYear} → ${year}`);
+}
+
+/** Starting cards are face up right away: fix their years before dealing (with a deadline). */
+async function correctStartingCards(cards: Card[], count: number): Promise<Card[]> {
+  const head = cards.slice(0, count);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>(r => { timer = setTimeout(r, STARTING_YEARS_DEADLINE_MS); });
+  await Promise.race([Promise.all(head.map(c => originalYears.lookup(c, true))), deadline]);
+  clearTimeout(timer);
+  const fixed = head.map(c => {
+    const year = originalYears.known(c);
+    if (year === undefined || year === null || year >= c.releaseYear) return c;
+    logYearCorrection(c, year);
+    return OriginalYears.corrected(c, year);
+  });
+  return [...fixed, ...cards.slice(count)];
+}
+
+/**
+ * Walk the room's deck in draw order (the card in play first) and move every card's year back
+ * to the song's original release, while the round runs. MusicBrainz answers about once a
+ * second — far quicker than turns — so cards are corrected before anyone sees their year.
+ * Cards are changed in place: turn code compares the pending card by identity.
+ */
+async function correctDeckYears(roomCode: string): Promise<void> {
+  const round = store.get(roomCode)?.activeRound?.roundNumber;
+  if (round === undefined || yearCorrections.get(roomCode) === round) return;
+  yearCorrections.set(roomCode, round);
+  const checked = new Set<Card>();
+  // MusicBrainz couldn't be asked (throttled): try these once more when the rest is done
+  const retry: Card[] = [];
+  const retried = new Set<Card>();
+  const stillThisRound = () => {
+    const room = store.get(roomCode);
+    return room?.status === 'round_active' && room.activeRound?.roundNumber === round;
+  };
+  // Not yet revealed: still in the deck, or in play before the flip
+  const hidden = (card: Card) =>
+    (liveDecks.get(roomCode) ?? []).includes(card) ||
+    (pendingCards.get(roomCode) === card && store.get(roomCode)?.activeRound?.currentTurn?.phase !== 'flip');
+  try {
+    while (stillThisRound()) {
+      const pending = pendingCards.get(roomCode);
+      const target =
+        pending && !checked.has(pending) && hidden(pending)
+          ? pending
+          : (liveDecks.get(roomCode) ?? []).find(c => !checked.has(c)) ?? retry.shift();
+      if (!target) return;
+      checked.add(target);
+      if (!hidden(target)) continue;
+      const year = await originalYears.lookup(target, true);
+      if (year === undefined && !retried.has(target)) {
+        retried.add(target);
+        retry.push(target);
+        continue;
+      }
+      if (year === null || year === undefined || year >= target.releaseYear || !stillThisRound() || !hidden(target)) continue;
+      logYearCorrection(target, year);
+      target.releaseYear = year;
+    }
+  } finally {
+    if (yearCorrections.get(roomCode) === round) yearCorrections.delete(roomCode);
+  }
 }
 
 async function startTurn(roomCode: string): Promise<void> {
@@ -1060,18 +1135,24 @@ io.on('connection', (socket) => {
         tokensEnabled: data.tokensEnabled ?? true,
       };
 
-      const cards = data.playlistLabel
+      const fetchedCards = data.playlistLabel
         ? await spotify.getTracksForLabel(data.playlistLabel)
         : await spotify.getRandomTracks(50);
 
-      if (cards.length < Object.keys(room.players).length + 5) {
+      if (fetchedCards.length < Object.keys(room.players).length + 5) {
         socket.emit('error', 'Not enough tracks available to start'); return;
       }
+      // One starting card per player (or per team — fewer)
+      const cards = await correctStartingCards(fetchedCards, Object.keys(room.players).length);
 
-      const { room: initedRoom, deck } = engine.initRound(room, config, cards);
+      // The room may have changed while we waited for Spotify / MusicBrainz
+      const latestRoom = store.get(session.roomCode);
+      if (!latestRoom || (latestRoom.status !== 'lobby' && latestRoom.status !== 'round_ended')) return;
+      const { room: initedRoom, deck } = engine.initRound(latestRoom, config, cards);
       const initedWithLog = gameLog.logRoundStarted(initedRoom);
       liveDecks.set(session.roomCode, deck);
       store.set(initedWithLog);
+      void correctDeckYears(session.roomCode);
 
       io.to(session.roomCode).emit('round:started', { room: initedWithLog });
       io.to(session.roomCode).emit('room:updated', initedWithLog);
@@ -1094,7 +1175,10 @@ io.on('connection', (socket) => {
     if (room.ownerId !== sessionId) { socket.emit('error', 'Only the room owner can preview tracks'); return; }
 
     try {
-      const cards = await spotify.getTracksForLabel(data.playlistLabel);
+      const fetched = await spotify.getTracksForLabel(data.playlistLabel);
+      // Years MusicBrainz already knows; look up the rest now so the round starts with them
+      originalYears.warm(fetched);
+      const cards = fetched.map(c => OriginalYears.corrected(c, originalYears.known(c) ?? null));
       socket.emit('playlist:previewed', { cards });
     } catch (err) {
       socket.emit('error', err instanceof Error ? err.message : 'Failed to fetch tracks for preview');
